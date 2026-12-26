@@ -1,6 +1,6 @@
 <p align="center"><img src="screens/logo1.png" alt="ANDROOT v4.0 - IQ" width="720"></p>
 
-# ANDROOT v4.0 - rewritten fork of the EU1KY antenna analyzer firmware
+# Antenna Analyzer v4.0 - rewritten fork of the EU1KY antenna analyzer firmware
 
 This repository is a fork of [EU1KY/Analyzer_EU1KY_CEC_AKF](https://github.com/EU1KY/Analyzer_EU1KY_CEC_AKF)
 (firmware AKF-1.04 by EU1KY, DH1AKF and KD8CEC) for the STM32F746G-Discovery board. Most of the code

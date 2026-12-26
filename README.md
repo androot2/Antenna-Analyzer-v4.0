@@ -5,6 +5,7 @@
 This repository is a fork of [EU1KY/Analyzer_EU1KY_CEC_AKF](https://github.com/EU1KY/Analyzer_EU1KY_CEC_AKF)
 (firmware AKF-1.04 by EU1KY, DH1AKF and KD8CEC) for the STM32F746G-Discovery board. Most of the code
 was reworked; the original README follows below.
+Claude and I pushed this project almost to its hardware limits. If you find a bug, just let me know. 
 
 <p align="center"><img src="screens/main_screen.png" alt="Main menu" width="480"></p>
 

@@ -511,7 +511,8 @@ Daty to dni wprowadzenia zmian. Nazwy kopii zapasowych w `.backup/` odpowiadają
 - **Test:** `tools/emu/t49.py`.
 
 ### 2026-12-26: publikacja na GitHub
-- Projekt opublikowano jako publiczny fork `EU1KY/Analyzer_EU1KY_CEC_AKF` (adres forka w README).
+- Projekt opublikowano jako publiczny fork `EU1KY/Analyzer_EU1KY_CEC_AKF`: https://github.com/androot2/Analyzer_EU1KY_CEC_AKF (gałąź `master`).
+  Remote w lokalnym repozytorium: `origin` = fork, `upstream` = EU1KY.
   Katalog projektu jest od tej pory repozytorium git: zmiany ANDROOT v4.0 leżą w jednym commicie na wierzchu historii oryginału.
 - Nie są publikowane (`.gitignore`): `.backup/`, `obj/`, `bin/`, `.claude/`, `tools/emu/o/` (zrzuty testów) i `Src/Inc/build_timestamp.h`.
 - README zaczyna się krótkim opisem forka po angielsku, a pełny opis jest w tym pliku.

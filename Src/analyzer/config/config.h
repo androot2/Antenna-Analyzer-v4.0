@@ -17,8 +17,6 @@ int DBG_Printf(const char *fmt, ...);
 //==============================================================
 
 #include "LCD.h"
-#define AAVERSION "3.0d"      //Must be 4 characters
-#define AAVERSION_CECV "1.05" //Must be 4 characters
 
 /*bool DatumDDMMYYYY = true; */
 
@@ -28,22 +26,21 @@ int DBG_Printf(const char *fmt, ...);
 // ** WK **:
 #define BAND_FMIN 100000ul //BAND_FMIN must be multiple 100000
 
+// Firmware version: the only place to change it. FW_VERSION is shown on the main screen
+// ("ANDROOT v4.0"), FW_VERSION_NUM (version x 100) is written to the configuration file
+// (CFG_PARAM_VERSION; AKF-1.04 stored the 4 characters of "3.0d" there). Nothing reads it.
+#define FW_VERSION "4.0"
+#define FW_VERSION_NUM 400
+
 //#define MAX_BAND_FREQ  450000000ul
 //#define MAX_BAND_FREQ  600000000ul
 //#define MAX_BAND_FREQ  890000000ul
-#define MAX_BAND_FREQ (unsigned long)1450000000ul
+#define MAX_BAND_FREQ (unsigned long)2000000000ul // 7th harmonic of 285 MHz (Config "7th harmonic"); sizes the OSL tables
 
 #if (BAND_FMIN % 100000) != 0
 #error "Incorrect band limit settings"
 #endif
 
-typedef enum
-{
-    CFG_SYNTH_SI5351 = 0,
-    CFG_SYNTH_ADF4350 = 1,
-    CFG_SYNTH_ADF4351 = 2,
-    CFG_SYNTH_SI5338A = 3,
-} CFG_SYNTH_TYPE_t;
 
 typedef enum
 {
@@ -65,7 +62,7 @@ typedef enum
     CFG_PARAM_PAN_F1,               //Initial frequency for panoramic window
     CFG_PARAM_PAN_SPAN,             //Span for panoramic window
     CFG_PARAM_MEAS_F,               //Measurement window frequency
-    CFG_PARAM_SYNTH_TYPE,           //Synthesizer type used: 0 - Si5351a
+    CFG_PARAM_SYNTH_TYPE,           // unused (always Si5351); kept: the config file is indexed by position
     CFG_PARAM_SI5351_XTAL_FREQ,     //Si5351a Xtal frequency, Hz
     CFG_PARAM_SI5351_BUS_BASE_ADDR, //Si5351a I2C bus base address
     CFG_PARAM_SI5351_CORR,          //Si5351a Xtal correction (signed, int16_t)
@@ -78,6 +75,7 @@ typedef enum
     CFG_PARAM_MEAS_NSCANS,          //Number of scans to average in measurement window
     CFG_PARAM_PAN_NSCANS,           //Number of scans to average in panoramic window
     CFG_PARAM_LIN_ATTENUATION,      //Linear audio input attenuation, dB
+	CFG_PARAM_PGA_GAIN		,       //PGA gain, dB
     CFG_PARAM_F_LO_DIV_BY_TWO,      //LO frequency is divided by two in quadrature mixer
     CFG_PARAM_GEN_F,                //Frequency for generator window, Hz
     CFG_PARAM_PAN_CENTER_F,         //Way of setting panoramic window. 0: F0+bandspan, 1: Fcenter +/- Bandspan/2
@@ -182,7 +180,7 @@ typedef enum
     // added by ve7it to support multiple serial remote control protocols
     CFG_PARAM_SEREMUL,
     //  add by DG2DRF to support Bluetooth
-    CFG_PARAM_BT_SPEED,
+    CFG_PARAM_HARM7,       // 7th harmonic above 5 x Si5351 max freq: 0 off, 1 on (was BT speed: same slot of the config file)
     // add by DG2DRF to support Region change
     CFG_PARAM_REGION,
     // added by DH1AKF (05.10.2020)
@@ -191,6 +189,10 @@ typedef enum
     CFG_PARAM_CURSOR,
     CFG_PARAM_ATTENUATOR,   // DH1AKF 03.11.2020
     CFG_PARAM_ShowLogoTime, // DH1AKF 16.11.2020
+    CFG_PARAM_IQ_NSAMPLES,  // frames per IQ measurement block (dsp.c)
+    CFG_PARAM_IQ_WINDOW,    // IQ window: 0 rectangular (off), 1 Hann
+    CFG_PARAM_HTTP_ENABLE,  // Ethernet web screen view: 0 off, 1 on
+    CFG_PARAM_CUBIC,        // 4-point cubic interpolation of OSL data and FAST sweep points: 0 off (parabola), 1 on
     //For count of params ---------------------
     CFG_NUM_PARAMS
 } CFG_PARAM_t;

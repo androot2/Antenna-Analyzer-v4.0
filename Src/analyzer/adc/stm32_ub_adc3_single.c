@@ -36,7 +36,6 @@ ADC3s_t ADC3s[] = {
 };
 static int ADC3s_ANZ = sizeof(ADC3s) / sizeof(ADC3s[0]); // Anzahl der Eintraege
 
-uint16_t messwert = 0;
 ADC_ChannelConfTypeDef sConfig;
 
 //--------------------------------------------------------------
@@ -79,30 +78,6 @@ uint16_t UB_ADC3_SINGLE_Read(ADC3s_NAME_t adc_name)
   return (messwert);
 }
 
-uint16_t UB_ADC3_SINGLE_Start(ADC3s_NAME_t adc_name)
-{
-
-  // Messkanal einrichten
-  sConfig.Channel = ADC3s[adc_name].ADC_CH;
-  sConfig.Rank = 1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_3CYCLES;
-  sConfig.Offset = 0;
-  // Messung starten
-  if (HAL_ADC_ConfigChannel(&Adc3Handle, &sConfig) != HAL_OK)
-    return 1;
-  if (HAL_ADC_Start(&Adc3Handle) != HAL_OK)
-    return 2;
-  return 0;
-}
-
-int16_t UB_ADC3_SINGLE_Poll(ADC3s_NAME_t adc_name)
-{
-  HAL_ADC_PollForConversion(&Adc3Handle, 10);
-  if (HAL_IS_BIT_CLR(HAL_ADC_GetState(&Adc3Handle), HAL_ADC_STATE_REG_EOC))
-    return -1;
-  return HAL_ADC_GetValue(&Adc3Handle);
-}
-
 //--------------------------------------------------------------
 // starten von n-Messungen
 // und auslesen vom Mittelwert
@@ -112,33 +87,6 @@ uint16_t UB_ADC3_SINGLE_Read_MW(ADC3s_NAME_t adc_name)
   uint32_t mittelwert = 0;
   uint16_t messwert, n;
   uint16_t anz_mw = 1, anz_bit = 0;
-  /*
-  if (ADC3s[adc_name].ADC_MW == MW_NONE) {
-    anz_mw = 1;
-    anz_bit = 0;
-  } else if (ADC3s[adc_name].ADC_MW == MW_2) {
-    anz_mw = 2;
-    anz_bit = 1;
-  } else if (ADC3s[adc_name].ADC_MW == MW_4) {
-    anz_mw = 4;
-    anz_bit = 2;
-  } else if (ADC3s[adc_name].ADC_MW == MW_8) {
-    anz_mw = 8;
-    anz_bit = 3;
-  } else if (ADC3s[adc_name].ADC_MW == MW_16) {
-    anz_mw = 16;
-    anz_bit = 4;
-  } else if (ADC3s[adc_name].ADC_MW == MW_32) {
-    anz_mw = 32;
-    anz_bit = 5;
-  } else if (ADC3s[adc_name].ADC_MW == MW_64) {
-    anz_mw = 64;
-    anz_bit = 6;
-  } else if (ADC3s[adc_name].ADC_MW == MW_128) {
-    anz_mw = 128;
-    anz_bit = 7;
-  } else
-*/
   if (ADC3s[adc_name].ADC_MW == MW_256)
   {
     anz_mw = 256;

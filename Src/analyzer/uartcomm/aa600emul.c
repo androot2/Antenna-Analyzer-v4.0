@@ -19,15 +19,14 @@
 #include "stdlib.h"
 #include "gen.h"
 #include "shell.h"
+#include "main.h"
 
 //==========================================================================================
 // Serial remote control protocol state machine implementation (emulates RigExpert AA-170)
 // Runs in main window only
 //==========================================================================================
 #define RXB_SIZE 64
-#define FRX_MAX_STEPS 10000 //upper limit for frx<n>, avoids an endless blocking sweep
 
-extern void Sleep(uint32_t);
 
 static char rxstr[RXB_SIZE + 1];
 static uint32_t rx_ctr = 0;
@@ -53,17 +52,10 @@ static char *_trim(char *str)
 
 static int PROTOCOL_RxCmd(void)
 {
-    static int lastWasCR = 0;
     int ch = AAUART_Getchar();
     if (ch == EOF)
         return 0;
-    if (ch == '\n' && lastWasCR)
-    {//LF of a CR+LF pair: not a second (empty) command
-        lastWasCR = 0;
-        return 0;
-    }
-    lastWasCR = (ch == '\r');
-    if (ch == '\r' || ch == '\n')
+    else if (ch == '\r' || ch == '\n')
     {
         // command delimiter
         if (!rx_ctr)
@@ -112,7 +104,7 @@ void PROTOCOL_Handler_LINSMITH(void)
     if (isdigit((int)rxstr_p[0]))           // if a number it could be a freq.
         fint = (uint32_t)atoi(&rxstr_p[0]); //will be 0 if conversion error
 
-    DSP_Measure(fint, 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
+    DSP_Measure(fint, 1, 1, GEN_Scans(fint, CFG_GetParam(CFG_PARAM_MEAS_NSCANS)));
     rx = DSP_MeasuredZ();
 
     while (AAUART_IsBusy())
@@ -179,7 +171,7 @@ void PROTOCOL_Handler_AA600(void)
         uint32_t FHz = 0;
         if (isdigit((int)rxstr_p[2]))
         {
-            FHz = (uint32_t)strtoul(&rxstr_p[2], NULL, 10);
+            FHz = (uint32_t)atoi(&rxstr_p[2]);
         }
         else
         {
@@ -187,7 +179,7 @@ void PROTOCOL_Handler_AA600(void)
             return;
         }
 
-        if (FHz < BAND_FMIN || FHz > CFG_GetParam(CFG_PARAM_BAND_FMAX))
+        if (FHz < BAND_FMIN)
         {
             AAUART_PutString(ERR);
         }
@@ -204,7 +196,7 @@ void PROTOCOL_Handler_AA600(void)
         uint32_t sw = 0;
         if (isdigit((int)rxstr_p[2]))
         {
-            sw = (uint32_t)strtoul(&rxstr_p[2], NULL, 10);
+            sw = (uint32_t)atoi(&rxstr_p[2]);
         }
         else
         {
@@ -224,14 +216,14 @@ void PROTOCOL_Handler_AA600(void)
 
         if (isdigit((int)rxstr_p[3]))
         {
-            steps = (uint32_t)strtoul(&rxstr_p[3], NULL, 10);
+            steps = (uint32_t)atoi(&rxstr_p[3]);
         }
         else
         {
             AAUART_PutString(ERR);
             return;
         }
-        if (steps == 0 || steps > FRX_MAX_STEPS)
+        if (steps == 0)
         {
             AAUART_PutString(ERR);
             return;
@@ -247,7 +239,7 @@ void PROTOCOL_Handler_AA600(void)
         {
             DSP_RX rx;
 
-            DSP_Measure(fint, 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
+            DSP_Measure(fint, 1, 1, GEN_Scans(fint, CFG_GetParam(CFG_PARAM_MEAS_NSCANS)));
             rx = DSP_MeasuredZ();
             while (AAUART_IsBusy())
                 Sleep(0); //prevent overwriting the data being transmitted

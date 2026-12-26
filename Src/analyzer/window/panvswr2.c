@@ -3,16 +3,23 @@
  *   kuchura@gmail.com
  *
  *   This code can be used on terms of WTFPL Version 2 (http://www.wtfpl.net/).
+ *
+ *   Refactored panoramic VSWR / R-X / S11 / Smith screen:
+ *    - every frame is rendered in the hidden buffer, cleared first, and
+ *      shown only when complete (LCD_BeginFrame / LCD_EndFrame, vsync flip)
+ *    - smoothed data is computed once per frame, band marking uses spans
+ *    - bounds / NaN / overflow fixes, duplicated code folded into helpers
  */
 
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
-#include <ctype.h>
 #include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+#include <limits.h>
+#include <ctype.h>
 #include <math.h>
 #include <complex.h>
-#include <string.h>
 
 #include "LCD.h"
 #include "main.h"
@@ -30,51 +37,53 @@
 #include "panvswr2.h"
 #include "panfreq.h"
 #include "smith.h"
-#include "textbox.h"
+#include "ui.h"
 #include "generator.h"
 #include "BeepTimer.h"
 #include "bitmaps/bitmaps.h"
-#include "sdram_heap.h"
+#include "sound.h"
 
+//==============================================================================
+//                              Configuration
+//==============================================================================
 #define X0 51
 #define Y0 18
 #define WWIDTH 400
 #define WHEIGHT 200
 #define WY(offset) ((WHEIGHT + Y0) - (offset))
-//#define WGRIDCOLOR LCD_RGB(80,80,80)
+
 #define WGRIDCOLOR LCD_COLOR_DARKGRAY
+#define WGRIDCOLOR_DAY LCD_RGB(220, 220, 220)
+
+uint32_t axisColor = WGRIDCOLOR;
+
+#define WGRIDCOLORBR LCD_RGB(160, 160, 96)
 #define RED1 LCD_RGB(245, 0, 0)
 #define RED2 LCD_RGB(235, 0, 0)
 
-#define WGRIDCOLORBR LCD_RGB(160, 160, 96)
-#define SMITH_CIRCLE_BG LCD_BLACK
-#define SMITH_LINE_FG LCD_GREEN
-
-#define BUTTON_BACKCOLOR LCD_RGB(87, 87, 87)
-
 #define RX_FILE_HEADER_LEN 100
-
-//#define MAX(a,b) (((a)>(b))?(a):(b))
-//#define MIN(a,b) (((a)<(b))?(a):(b))
+#define RXP_MAGIC 58 // memory file header; 57: older files with the span as a table index
 
 // Please read the article why smoothing looks beautiful but actually
 // decreases precision, and averaging increases precision though looks ugly:
 // http://www.microwaves101.com/encyclopedias/smoothing-is-cheating
-// This analyzer draws both smoothed (bright) and averaged (dark) measurement
-// results, you see them both.
-#define SMOOTHWINDOW 3 //Must be odd!
-#define SMOOTHOFS (SMOOTHWINDOW / 2)
-#define SMOOTHWINDOW_HI 7 //Must be odd!
-#define SMOOTHOFS_HI (SMOOTHWINDOW_HI / 2)
-#define SM_INTENSITY 64
-extern uint8_t rqDel;
-extern void ShowF(void);
-extern void TRACK_Beep(int duration);
-extern uint8_t AUDIO1;
-extern uint8_t loudness;
+#define SMOOTHOFS 1    // window 3
+#define SMOOTHOFS_HI 3 // window 7
+
+#define LIMIT_R 1999.f
+
+// Smith chart centre / radius
+#define cx0 240
+#define cy0 122
+#define smithradius 100
+
+#define M_BGCOLOR LCD_RGB(0, 0, 64)    // Menu item background color
+#define M_FGCOLOR LCD_RGB(255, 255, 0) // Menu item foreground color
+
+
 
 void DrawFootText(void);
-extern float DSP_CalcX(void);
+void DrawLoadStoreStatus(void);
 
 typedef enum
 {
@@ -87,10 +96,10 @@ typedef enum
     GRAPH_Smooth
 } GRAPHTYPE;
 
-// Highligtht IARU regions   19.09.2020 DH1AKF // DG2DRF
-
+//==============================================================================
+//                      IARU region band tables
+//==============================================================================
 // Region 1            10.04.2020 DG2DRF
-
 static const HAM_BANDS hamBands1[] =
     {
         {135ul, 138ul},
@@ -112,7 +121,6 @@ static const HAM_BANDS hamBands1[] =
         {430000ul, 440000ul},
         {902000ul, 902000ul}, // not allowed
         {1240000ul, 1300000ul},
-
 };
 
 // Region 2    10.04.2020 DG2DRF
@@ -163,641 +171,601 @@ static const HAM_BANDS hamBands3[] =
         {1240000ul, 1300000ul},
 };
 
-// LPD B�nder ; not veryfied "low power devices"
+// LPD bands; not verified "low power devices"
 static const HAM_BANDS lpd[] =
     {
-        {50000ul, 54000ul},    //lpd
-        {144000ul, 148000ul},  //lpd
-        {220000ul, 225000ul},  //lpd
-        {430000ul, 450000ul},  //lpd
-        {902000ul, 928000ul},  //lpd
-        {1240000ul, 1300000ul} //lpd
-};
+        {50000ul, 54000ul},
+        {144000ul, 148000ul},
+        {220000ul, 225000ul},
+        {430000ul, 450000ul},
+        {902000ul, 928000ul},
+        {1240000ul, 1300000ul}};
+
+typedef struct
+{
+    const HAM_BANDS *bands;
+    uint32_t count;
+} BandRegion;
+
+#define REGION(t) {(t), sizeof(t) / sizeof(*(t))}
+static const BandRegion regions[] = {REGION(hamBands1), REGION(hamBands2), REGION(hamBands3), REGION(lpd)};
+#define NUM_REGIONS (sizeof(regions) / sizeof(*regions))
 
 // DG2DRF Regionsauswahl
-static const uint32_t hamBandsNum1 = sizeof(hamBands1) / sizeof(*hamBands1);
-static const uint32_t hamBandsNum2 = sizeof(hamBands2) / sizeof(*hamBands2);
-static const uint32_t hamBandsNum3 = sizeof(hamBands3) / sizeof(*hamBands3);
-static const uint32_t lpdNum = sizeof(lpd) / sizeof(*lpd);
-// DG2DRF Regionsauswahl
+static const BandRegion *CurrentRegion(void)
+{
+    uint32_t r = CFG_GetParam(CFG_PARAM_REGION);
+    return (r < NUM_REGIONS) ? &regions[r] : NULL;
+}
+
+unsigned long GetUpper(int i)
+{
+    const BandRegion *r = CurrentRegion();
+    if (!r || i < 0 || (uint32_t)i >= r->count)
+        return 0;
+    return 1000ul * r->bands[i].fhi;
+}
+
+unsigned long GetLower(int i)
+{
+    const BandRegion *r = CurrentRegion();
+    if (!r || i < 0 || (uint32_t)i >= r->count)
+        return 0;
+    return 1000ul * r->bands[i].flo;
+}
+
+int IsFinHamBands(uint32_t f_kHz)
+{
+    const BandRegion *r = CurrentRegion();
+    if (!r)
+        return 0;
+    for (uint32_t i = 0; i < r->count; i++)
+    {
+        if ((f_kHz >= r->bands[i].flo) && (f_kHz <= r->bands[i].fhi))
+            return 1;
+    }
+    return 0;
+}
+
+//==============================================================================
+//                            Span / frequency tables
+//==============================================================================
+// ** WK ** / DL8MBY:
+const char *BSSTR[] =	   {"2 kHz",   "4 kHz",   "10 kHz",  "20 kHz",  "40 kHz",  "100 kHz", "200 kHz", "400 kHz",
+					   	   	"1 MHz",   "2 MHz",   "4 MHz",   "10 MHz",  "20 MHz",  "40 MHz",
+					        "100 MHz", "200 MHz", "400 MHz", "500 MHz", "700 MHz", "1.0 GHz"};
+const char *BSSTR_HALF[] = {"1 kHz",   "2 kHz",   "5 kHz",   "10 kHz",  "20 kHz",  "50 kHz",  "100 kHz", "200 kHz",
+					        "500 kHz", "1 MHz",   "2 MHz",   "5 MHz",   "10 MHz",  "20 MHz",
+					        "50 MHz",  "100 MHz", "200 MHz", "250 MHz", "350 MHz", "0.5 GHz"};
+const uint32_t BSVALUES[] = {2, 		4, 		   10, 		  20,        40,        100,       200,       400,
+						     1000,      2000,      4000,      10000,     20000,     40000,
+							 100000,    200000,    400000, 	  500000,    700000,    1000000};
+#define NUM_BSVALUES (sizeof(BSVALUES) / sizeof(*BSVALUES))
+_Static_assert(NUM_BSVALUES == BS_COUNT, "BANDSPAN enum (panvswr2.h) does not match BSVALUES");
+_Static_assert(sizeof(BSSTR) / sizeof(*BSSTR) == BS_COUNT, "BSSTR size");
+_Static_assert(sizeof(BSSTR_HALF) / sizeof(*BSSTR_HALF) == BS_COUNT, "BSSTR_HALF size");
+
+BANDSPAN SpanNear(uint32_t khz)
+{
+    int i = 0;
+    while (i < BS_COUNT - 1 && BSVALUES[i + 1] <= khz)
+        i++;
+    // khz between BSVALUES[i] and BSVALUES[i + 1]: the nearer one by ratio
+    if (i < BS_COUNT - 1 && khz > BSVALUES[i] &&
+        (uint64_t)khz * khz >= (uint64_t)BSVALUES[i] * BSVALUES[i + 1])
+        i++;
+    return (BANDSPAN)i;
+}
+
+bool SpanFits(uint32_t fHz, BANDSPAN s)
+{
+    const uint32_t w = 1000u * BSVALUES[s];
+    const bool center = CFG_GetParam(CFG_PARAM_PAN_CENTER_F) != 0;
+    const uint32_t fstart = center ? fHz - w / 2 : fHz;
+    const uint32_t fend = center ? fHz + w / 2 : fHz + w;
+    return fstart < fend && fstart >= BAND_FMIN && fend <= CFG_GetParam(CFG_PARAM_BAND_FMAX); // fstart < fend: no wrap
+}
+
+BANDSPAN SpanFromKhz(uint32_t khz, BANDSPAN dflt)
+{
+    for (int i = 0; i < BS_COUNT; i++)
+    {
+        if (BSVALUES[i] == khz)
+            return (BANDSPAN)i;
+    }
+    return dflt;
+}
+
+BANDSPAN SpanCover(uint32_t khz)
+{
+    int i = 0;
+    while (i < BS_COUNT - 1 && BSVALUES[i] < khz)
+        i++;
+    return (BANDSPAN)i;
+}
+
+//==============================================================================
+//                                 State
+//==============================================================================
 
 static int holdScale; // hold scale for "Auto" mode
 static float MIN_S11;
-static uint32_t activeLayerX;
-
-//static const uint32_t hamBandsNum = sizeof(hamBands) / sizeof(*hamBands);
-
-//Smith chart center:
-#define cx0 240
-#define cy0 122
-#define smithradius 100
-
-static const char *modstr = "EU1KY AA v." AAVERSION " ";
-
-static uint32_t modstrw = 0;
-// ** WK ** / DL8MBY:
-
-const char *BSSTR[] = {"2 kHz", "4 kHz", "10 kHz", "20 kHz", "40 kHz", "100 kHz", "150 kHz",
-                       "200 kHz", "250 kHz", "300 kHz", "400 kHz", "500 kHz", "1000 kHz", "2 MHz", "4 MHz", "10 MHz", "20 MHz",
-                       "30 MHz", "40 MHz", "60 MHz", "100 MHz", "200 MHz", "250 Mhz", "300 MHz",
-                       "350 MHz", "400 MHz", "450 MHz", "500 MHz", "700 MHz", "1.0 Ghz"};
-const char *BSSTR_HALF[] = {"1 kHz", "2 kHz", "5 kHz", "10 kHz", "20 kHz",
-                            "50 kHz", "75 kHz", "100 kHz", "125 kHz", "150 kHz", "200 kHz", "250 kHz", "500 kHz", "1 MHz", "2 MHz", "5 MHz",
-                            "10 MHz", "15 MHz", "20 MHz", "30 MHz", "50 MHz", "100 MHz", "125 MHz", "150 MHz",
-                            "175 MHz", "200 MHz", "225 MHz", "250 MHz", "350 MHz", " 0.5 GHz "};
-const uint32_t BSVALUES[] = {2, 4, 10, 20, 40, 100, 150, 200, 250, 300, 400, 500, 1000, 2000,
-                             4000, 10000, 20000, 30000, 40000, 60000, 100000, 200000, 250000, 300000,
-                             350000, 400000, 450000, 500000, 700000, 1000000};
 
 static char autoScanFactor = 0;
-static uint32_t f1 = 14000000; //Scan range start frequency, in Hz
-static BANDSPAN span = BS400;
-static float fcur; // frequency at cursor position in kHz
-static char buf[64];
+static uint32_t f1 = 14000000; // Scan range start frequency, in Hz
+static BANDSPAN span = BS4M;
 static LCDPoint pt;
 static float complex values[WWIDTH + 1];
-static uint32_t freqChg;
+static int drawEnd = WWIDTH; // last valid column (less only during the first scan)
+static int scanning;         // a scan is drawn point by point: the automatic cursor waits
+static float complex smoothVals[WWIDTH + 1];
 
-//modified by KD8CEC for reduce memory usage rate
-/*
-static float complex SavedValues1[WWIDTH+1];
-static float complex SavedValues2[WWIDTH+1];
-static float complex SavedValues3[WWIDTH+1];
-*/
 uint32_t RXPHeader[5][5] = {};
 
-static float complex *SavedValues1;
-static float complex *SavedValues2;
-static float complex *SavedValues3;
-
-static int isStored;
+// Memory slots M1..M3 (one malloc'ed block while the screen is active)
+static float complex *savedValues[3];
+static int isMLoaded[3];
 
 static int isMeasured = 0;
 static uint32_t cursorPos;
 static GRAPHTYPE grType = GRAPH_VSWR;
 static uint32_t isSaved = 0;
 static uint32_t cursorChangeCount = 0;
-static uint32_t autofast = 0;
+static uint32_t autofast = 0; // 0 stopped, 1 FAST (repeated fast scans), 2 FINE (repeated full scans)
+
+// Footer: six buttons of one size
+#define FB_Y 238
+#define FB_H 33
+#define FB_W 77
+#define FB_X(i) ((i) * (FB_W + 3))
 static int loglog = 0; // scale for SWR
-extern volatile uint32_t autosleep_timer;
-
-static void DrawRX();
-static void DrawSmith();
-static float complex SmoothRX(int idx, int useHighSmooth);
-static TEXTBOX_CTX_t SWR1;
-
-void SWR_Exit(void);
-
-void SWR_Mute(void);
-
-void SWR_SetFrequency(void);
-void SWR_SetFrequencyMuted(void);
-
-void QuMeasure(void);
-void QuCalibrate(void);
-void DrawX_Scale(float maxRXi, float minRXi);
-int QuStep, sCalib;
-static void ScanRXFast(void);
-
-#define M_BGCOLOR LCD_RGB(0, 0, 64)    //Menu item background color
-#define M_FGCOLOR LCD_RGB(255, 255, 0) //Menu item foreground color
-
-//ianlee
+static int ManualCursor;
 static int redrawRequired;
+static int scanRequest; // 0 = none, 1 = fast scan, 2 = full scan (every column)
+static int genRunning;  // generator left on between scans
+static float complex scanBuf[WWIDTH + 1];
 static int Switch;
-static int isM1Loaded, isM2Loaded, isM3Loaded;
+#define PV_NBTN 11
+static UI_Button_t tb_PANVSWR[PV_NBTN]; // the buttons of the sweep screen, see below
 
-static uint32_t Saving;
-static uint32_t FreqkHz;
+int cursorVisible;
+uint32_t AutoCursor;
+float freqMHzf;
 
 #define MEMMODE_LOAD 0
 #define MEMMODE_STORE 1
-uint8_t memMode = 0; //0 :Load Mode, 1 :Store Mode    //Memory Status
+uint8_t memMode = 0; // 0 :Load Mode, 1 :Store Mode
 
-uint32_t last_TuneFreq = 0;
-uint32_t AutoCursor;
+static bool rqExitSWR;
 
-static bool rqExitSWR, rqExitSWR1;
+uint32_t fxkHzs;          // Scan range start frequency, in kHz
 
-void SWR_Exit(void)
+void SWR_Exit0(void) //                     Button 0
 {
-    rqExitSWR = true;
+    rqExitSWR = true; // exit program
 }
 
-void SWR_Exit1(void)
+void DrawX_Scale(float maxRXi, float minRXi);
+
+static void DrawRX(int SelQu, int SelEqu);
+
+//==============================================================================
+//                               Small helpers
+//==============================================================================
+// float -> int that is safe for NaN / inf / out of range values
+int ClampInt(float v, int lo, int hi)
 {
-    rqExitSWR1 = true;
+    if (!(v > (float)lo))
+        return lo;
+    if (v >= (float)hi)
+        return hi;
+    return (int)v;
 }
 
-void QuNextStep(void)
+static float ClampF(float v, float lo, float hi)
 {
-    if (QuStep == 0)
-    {
-        SWR_SetFrequency();
-        QuStep = 1;
-        FONT_Write(FONT_FRANBIG, M_FGCOLOR, M_BGCOLOR, 84, 231, "  Calibrate OPEN   ");
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 180, "Step 2: Calibrate (without quartz)          ");
-    }
-    else if (QuStep == 1)
-    {
-        QuCalibrate();
-        QuStep = 2;
-        FONT_Write(FONT_FRANBIG, M_FGCOLOR, M_BGCOLOR, 84, 231, "Start Measurement");
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 180, "Step 3: Now insert the Quartz               ");
-    }
-    else if (QuStep == 2)
-    {
-        QuMeasure();
-        QuStep = 3;
-    }
-}
-
-static const TEXTBOX_t tb_menuQuartz[] =
-    {
-        (TEXTBOX_t){
-            .x0 = 80, .y0 = 228, .text = "  Set Frequency   ", .font = FONT_FRANBIG, .width = 230, .height = 36, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = QuNextStep, .cbparam = 1, .next = (void *)&tb_menuQuartz[1]},
-
-        (TEXTBOX_t){
-            .x0 = 1,
-            .y0 = 228,
-            .text = "Exit",
-            .font = FONT_FRANBIG,
-            .width = 70,
-            .height = 36,
-            .center = 1,
-            .border = 1,
-            .fgcolor = M_FGCOLOR,
-            .bgcolor = LCD_RED,
-            .cb = (void (*)(void))SWR_Exit,
-            .cbparam = 1,
-        },
-};
-
-float freqMHzf;
-
-void ShowFr(int digits) //digits: 0 ...3
-{
-    char str[20];
-    freqMHzf = (float)(CFG_GetParam(CFG_PARAM_MEAS_F) / 1000000.);
-
-    if (digits == 0)
-        sprintf(str, "F: %4.0f MHz ", freqMHzf);
-    else if (digits == 1)
-        sprintf(str, "F: %4.1f MHz ", freqMHzf);
-    else if (digits == 2)
-        sprintf(str, "F: %4.2f MHz ", freqMHzf);
-    else
-        sprintf(str, "F: %4.3f MHz ", freqMHzf);
-
-    LCD_FillRect(LCD_MakePoint(0, 70), LCD_MakePoint(200, 125), BackGrColor);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 70, str); // WK
-    freqChg = 1;
-}
-
-uint32_t multi_fr[5] = {1850, 21200, 27800, 3670, 7150};  //Multi SWR frequencies in kHz
-static uint32_t multi_bw[5] = {200, 1000, 200, 400, 100}; //Multi SWR bandwidth in kHz
-static BANDSPAN multi_bwNo[5] = {6, 8, 6, 5, 4};          //Multi SWR bandwidth number
-static int beep;
-
-void Beep(int duration)
-{
-    if (BeepOn1 == 0)
-        return;
-    if (beep == 0)
-    {
-        beep = 1;
-        AUDIO1 = 1;
-        UB_TIMER2_Init_FRQ(880);
-        UB_TIMER2_Start();
-        Sleep(100);
-        AUDIO1 = 0;
-        // UB_TIMER2_Stop();
-    }
-    if (duration == 1)
-        beep = 0;
-}
-// DG2DRF Regionsauswahl
-unsigned long GetUpper(int i)
-{
-    switch (CFG_GetParam(CFG_PARAM_REGION))
-    {
-    case 0:
-        if ((i >= 0) && (i <= hamBandsNum1))
-            return 1000 * hamBands1[i].fhi;
-        return 0;
-    case 1:
-        if ((i >= 0) && (i <= hamBandsNum2))
-            return 1000 * hamBands2[i].fhi;
-        return 0;
-    case 2:
-        if ((i >= 0) && (i <= hamBandsNum3))
-            return 1000 * hamBands3[i].fhi;
-        return 0;
-    case 3:
-        if ((i >= 0) && (i <= lpdNum))
-            return 1000 * lpd[i].fhi;
-        return 0;
-    }
-    return 0;
-}
-
-unsigned long GetLower(int i)
-{
-    switch (CFG_GetParam(CFG_PARAM_REGION))
-    {
-    case 0:
-        if ((i >= 0) && (i <= hamBandsNum1))
-            return 1000 * hamBands1[i].flo;
-        return 0;
-    case 1:
-        if ((i >= 0) && (i <= hamBandsNum2))
-            return 1000 * hamBands2[i].flo;
-        return 0;
-    case 2:
-        if ((i >= 0) && (i <= hamBandsNum3))
-            return 1000 * hamBands3[i].flo;
-        return 0;
-    case 3:
-        if ((i >= 0) && (i <= lpdNum))
-            return 1000 * lpd[i].flo;
-        return 0;
-    }
-    return 0;
-}
-// DG2DRF Regionsauswahl
-
-int GetBandNr(unsigned long freq)
-{
-    int i, regnu = 0, found = 0;
-
-    switch (CFG_GetParam(CFG_PARAM_REGION))
-    {
-    case 0:
-        regnu = hamBandsNum1;
-        return regnu;
-    case 1:
-        regnu = hamBandsNum2;
-        return regnu;
-    case 2:
-        regnu = hamBandsNum3;
-        return regnu;
-    case 3:
-        regnu = lpdNum;
-        return regnu;
-    }
-
-    for (i = 0; i <= regnu; i++)
-    {
-        if (GetLower(i) >= freq)
-        {
-            found = 1;
-            i--;
-            break;
-        }
-    }
-    if (found == 1)
-    {
-        if (GetUpper(i) >= freq)
-            return i;
-    }
-    if ((GetLower(regnu) <= freq) && (GetUpper(regnu) >= freq))
-        return regnu;
-    return -1; // not in a Ham band
-}
-
-void WK_InvertPixel(uint16_t x, uint16_t y)
-{
-    LCDColor c;
-    LCDPoint p = LCD_MakePoint(x, y);
-    c = LCD_ReadPixel(p);
-    switch (c)
-    {
-    case LCD_COLOR_YELLOW:
-    {
-        LCD_SetPixel(p, LCD_COLOR_RED);
-        return;
-    }
-    case LCD_COLOR_WHITE:
-    {
-        LCD_SetPixel(p, RED1);
-        return;
-    }
-    case LCD_COLOR_DARKGRAY:
-    {
-        LCD_SetPixel(p, RED2);
-        return;
-    }
-    case LCD_COLOR_RED:
-    {
-        LCD_SetPixel(p, LCD_COLOR_YELLOW);
-        return;
-    }
-    case RED1:
-    {
-        LCD_SetPixel(p, LCD_COLOR_WHITE);
-        return;
-    }
-    case RED2:
-    {
-        LCD_SetPixel(p, LCD_COLOR_DARKGRAY);
-        return;
-    }
-    default:
-        LCD_InvertPixel(p);
-    }
+    if (!(v > lo))
+        return lo;
+    return (v > hi) ? hi : v;
 }
 
 static int swroffset(float swr)
 {
-    int offs = (int)roundf(150. * log10f(swr));
+    if (!(swr > 1.0f)) // also catches NaN
+        return 0;
+    // LOG: SWR 30 at the top (WHEIGHT / log10(30)); LOG2 is scaled the same way below
+    float offs = roundf(135.4f * log10f(swr));
     if (offs >= WHEIGHT)
-        offs = WHEIGHT - 1;
-    else if (offs < 0)
-        offs = 0;
-    return offs;
+        return WHEIGHT - 1;
+    return (int)offs;
+}
+
+// SWR -> vertical offset in the current (linear or log-log) scale
+static int swrCurveOffset(float swr)
+{
+    if (loglog == 1) // LOG2: unchanged scale up to SWR 20 (150 log10(14 log10(swr) + 1))
+        return swroffset(powf(14.0f * log10f(swr) + 1.0f, 150.0f / 135.4f));
+    return swroffset(swr);
 }
 
 static float S11Calc(float swr)
 {
-    float offs = 20 * log10f((swr - 1) / (swr + 1));
-    return offs;
+    if (isinf(swr))
+        return 0.0f;
+    float g = (swr - 1.0f) / (swr + 1.0f);
+    if (!(g > 1e-5f)) // swr == 1 (or garbage): avoid -inf
+        return -100.0f;
+    return 20.0f * log10f(g);
 }
 
-int IsFinHamBands(uint32_t f_kHz)
+// Start frequency of the scan range, Hz
+static uint32_t FStart(void)
 {
-    uint32_t i;
-    switch (CFG_GetParam(CFG_PARAM_REGION))
+    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
+        return f1;
+    uint32_t half = 500u * BSVALUES[span];
+    return (f1 > half) ? (f1 - half) : 0;
+}
+
+// Frequency step between two screen columns, Hz (exact: all BSVALUES are even)
+static uint32_t DeltaF(void)
+{
+    return (BSVALUES[span] * 1000u) / WWIDTH;
+}
+
+static int ScanStep(void)
+{
+    int s = autoScanFactor;
+    if (s < 1)
+        s = 1;
+    if (s > WWIDTH / 2)
+        s = WWIDTH / 2;
+    return s;
+}
+
+static void ApplyAutoCursor(uint32_t idx)
+{
+    if (scanning)
+        return; // moved only when the whole graph is new
+    if ((AutoCursor == 2) || ((AutoCursor == 1) && (ManualCursor == 0)))
+        cursorPos = idx;
+}
+
+// Smoothed copy of the measured data, computed once per frame.
+// Averaged on G, not on Z: a Z average is pulled by high impedances and moves the SWR minimum.
+static void UpdateSmooth(void)
+{
+    const int half = (f1 > CFG_GetParam(CFG_PARAM_BAND_FMAX)) ? SMOOTHOFS_HI : SMOOTHOFS;
+    const float inv = 1.0f / (float)(2 * half + 1);
+
+    for (int idx = 0; idx <= WWIDTH; idx++)
     {
-    case 0:
-    {
-        for (i = 0; i < hamBandsNum1; i++)
+        float re = 0.f, im = 0.f;
+        for (int k = -half; k <= half; k++)
         {
-            if ((f_kHz >= hamBands1[i].flo) && (f_kHz <= hamBands1[i].fhi))
-                return 1;
+            int j = idx + k;
+            if (j < 0)
+                j = 0;
+            else if (j > drawEnd)
+                j = drawEnd;
+            const float complex g = OSL_GFromZ(values[j], 50.f);
+            re += crealf(g);
+            im += cimagf(g);
         }
-        return 0;
-    } // Region 1       10.04.2020 DG2DRF
-    case 1:
-    {
-        for (i = 0; i < hamBandsNum2; i++)
-        {
-            if ((f_kHz >= hamBands2[i].flo) && (f_kHz <= hamBands2[i].fhi))
-                return 1;
-        }
-        return 0;
-    } // Region 2       10.04.2020 DG2DRF
-    case 2:
-    {
-        for (i = 0; i < hamBandsNum3; i++)
-        {
-            if ((f_kHz >= hamBands3[i].flo) && (f_kHz <= hamBands3[i].fhi))
-                return 1;
-        }
-        return 0;
-    } // Region 3       10.04.2020 DG2DRF
-    case 3:
-    {
-        for (i = 0; i < lpdNum; i++)
-        {
-            if ((f_kHz >= lpd[i].flo) && (f_kHz <= lpd[i].fhi))
-                return 1;
-        }
-        return 0;
-    } // LPD       10.04.2020 DG2DRF
+        smoothVals[idx] = OSL_ZFromG((re * inv) + (im * inv) * I, 50.f);
     }
-    return 0;
 }
 
-int cursorVisible;
-
-static void DrawCursor1()
+/*
+   This function is based on:
+   "Nice Numbers for Graph Labels" article by Paul Heckbert
+   from "Graphics Gems", Academic Press, 1990
+   nicenum: find a "nice" number approximately equal to x.
+   Round the number if round=1, take ceiling if round=0
+ */
+static float nicenum(float x, int round)
 {
-    int8_t i;
-    LCDPoint p;
-    if (cursorVisible == 0)
-        cursorVisible = 1;
+    if (!(x > 0.f))
+        return 1.f;
+
+    int expv = (int)floorf(log10f(x)); /* exponent of x */
+    float p = powf(10.f, (float)expv);
+    float f = x / p; /* between 1 and 10 */
+    float nf;        /* nice, rounded fraction */
+
+    if (round)
+    {
+        if (f < 1.5f)
+            nf = 1.f;
+        else if (f < 3.f)
+            nf = 2.f;
+        else if (f < 7.f)
+            nf = 5.f;
+        else
+            nf = 10.f;
+    }
     else
-        cursorVisible = 0;
+    {
+        if (f <= 1.f)
+            nf = 1.f;
+        else if (f <= 2.f)
+            nf = 2.f;
+        else if (f <= 5.f)
+            nf = 5.f;
+        else
+            nf = 10.f;
+    }
+    return nf * p;
+}
+
+// A "nice" vertical axis
+typedef struct
+{
+    float gmin, gmax, grange, d;
+    int nfrac;
+} Axis;
+
+static void AxisInit(Axis *a, float vmin, float vmax, int nticks, int maxFrac)
+{
+    float range = nicenum(vmax - vmin, 0);
+    a->d = nicenum(range / (float)(nticks - 1), 1);
+    a->gmin = floorf(vmin / a->d) * a->d;
+    a->gmax = ceilf(vmax / a->d) * a->d;
+    a->grange = a->gmax - a->gmin;
+    if (!(a->grange > 0.f))
+        a->grange = a->d;
+    int nfrac = (int)fmaxf(-floorf(log10f(a->d)), 0.f);
+    a->nfrac = (nfrac > maxFrac) ? maxFrac : nfrac;
+}
+
+// Unclamped vertical offset (for grid lines and labels)
+static int AxisYRaw(const Axis *a, float v)
+{
+    return ClampInt(((v - a->gmin) * WHEIGHT) / a->grange, -1000, 1000) + 1;
+}
+
+// Vertical offset limited to the plot area (for curves)
+static int AxisY(const Axis *a, float v)
+{
+    int y = AxisYRaw(a, v);
+    if (y < 0)
+        return 0;
+    return (y > WHEIGHT) ? WHEIGHT : y;
+}
+
+// Number of grid intervals of the axis
+static int AxisSteps(const Axis *a)
+{
+    int n = (int)lroundf(a->grange / a->d);
+    return (n > 40) ? 40 : n;
+}
+
+// Comet: while a sweep runs, the last measured columns are drawn brighter,
+// fading back into the curve colour, so the reading position is visible
+#define COMET_LEN 24
+static int cometHead = -1; // column measured last, -1: no sweep running
+
+static LCDColor CometCol(int i, LCDColor c)
+{
+    const int d = cometHead - i;
+    if (cometHead < 0 || d < 0 || d >= COMET_LEN)
+        return c;
+    const uint32_t a = (uint32_t)(256 * (COMET_LEN - d) / COMET_LEN), na = 256u - a; // white share
+    const uint32_t r = (((c >> 16) & 0xFF) * na + 255u * a) >> 8;
+    const uint32_t g = (((c >> 8) & 0xFF) * na + 255u * a) >> 8;
+    const uint32_t b = ((c & 0xFF) * na + 255u * a) >> 8;
+    return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+// Curve segment, thickened if "fat lines" are selected
+static void DrawSeg(int x0, int y0, int x1, int y1, LCDColor c)
+{
+    const int i = x1 - X0;
+    const int d = cometHead - i;
+    if (cometHead >= 0 && d >= 0 && d < COMET_LEN)
+    { // comet: bright and thick at the head, thinner and darker along the tail
+        c = CometCol(i, c);
+        const int t = (d < COMET_LEN / 3) ? 2 : 1;
+        for (int k = -t; k <= t; k++)
+            LCD_Line(LCD_MakePoint(x0, y0 + k), LCD_MakePoint(x1, y1 + k), c);
+        if (d == 0)
+            LCD_FillCircle(LCD_MakePoint(x1, y1), 4, LCD_WHITE);
+        return;
+    }
+    LCD_Line(LCD_MakePoint(x0, y0), LCD_MakePoint(x1, y1), c);
+    if (FatLines)
+    {
+        LCD_Line(LCD_MakePoint(x0, y0 - 1), LCD_MakePoint(x1, y1 - 1), c);
+        LCD_Line(LCD_MakePoint(x0, y0 + 1), LCD_MakePoint(x1, y1 + 1), c);
+    }
+}
+
+//==============================================================================
+//                                  Beeps
+//==============================================================================
+
+static int Beeper = 0;
+
+static uint32_t beepOffTick;
+static int beepActive;
+
+static void BeepService(void)
+{
+    if (beepActive && (int32_t)(HAL_GetTick() - beepOffTick) >= 0)
+    {
+        UB_TIMER2_Stop();
+        beepActive = 0;
+    }
+}
+
+void OneBeep(int repeatNumber) // always one short beep now
+{
+    (void)repeatNumber;
+    if ((BeepOn1 == 1) && (Beeper == 1) && !beepActive)
+    {
+        SND_Play(SND_TICK);
+        UB_TIMER2_Init_FRQ(880);
+        UB_TIMER2_Start();
+        beepOffTick = HAL_GetTick() + 60;
+        beepActive = 1;
+    }
+}
+
+#define CURSOR_COLOR LCD_RGB(40, 40, 255)
+
+// Cursor: a solid red line (Smith: a red cross), drawn as part of the frame
+static void ShowCursor(void)
+{
+    cursorVisible = 1;
     if (grType == GRAPH_SMITH)
     {
-        float complex rx = values[cursorPos]; //SmoothRX(cursorPos, f1 > (CFG_GetParam(CFG_PARAM_BAND_FMAX) / 1000) ? 1 : 0);
-        float complex g = OSL_GFromZ(rx, (float)CFG_GetParam(CFG_PARAM_R0));
-        uint32_t x = (uint32_t)roundf(cx0 + crealf(g) * 100.);
-        uint32_t y = (uint32_t)roundf(cy0 - cimagf(g) * 100.);
-        p = LCD_MakePoint(x, y);
-        for (i = -4; i < 4; i++)
-        {
-            p.x += i;
-            LCD_InvertPixel(p);
-            p.x -= i;
-        }
-        for (i = -4; i < 4; i++)
-        {
-            p.y += i;
-            LCD_InvertPixel(p);
-            p.y -= i;
-        }
+        if (!isMeasured)
+            return;
+        float complex g = OSL_GFromZ(values[cursorPos], (float)CFG_GetParam(CFG_PARAM_R0));
+        int x = (int)roundf(cx0 + crealf(g) * smithradius);
+        int y = (int)roundf(cy0 - cimagf(g) * smithradius);
+        LCD_FillRect(LCD_MakePoint(x - 5, y), LCD_MakePoint(x + 5, y + 1), CURSOR_COLOR);
+        LCD_FillRect(LCD_MakePoint(x, y - 5), LCD_MakePoint(x + 1, y + 5), CURSOR_COLOR);
+        return;
     }
-    else
-    {
-        //Draw cursor line as inverted image
-        p = LCD_MakePoint(X0 + cursorPos, Y0);
-        if (ColourSelection == 1) // Daylightcolours
-        {
-            while (p.y < Y0 + WHEIGHT)
-            {
-                if ((p.y % 20) < 10)
-                    WK_InvertPixel(p.x, p.y);
-                else
-                    LCD_InvertPixel(p);
-                p.y++;
-            }
-        }
-        else
-        {
-            while (p.y < Y0 + WHEIGHT)
-            {
-                if ((p.y % 20) < 10)
-                    LCD_InvertPixel(p);
-                p.y++;
-            }
-        }
-        if (FatLines)
-        {
-            p.x--;
-            while (p.y >= Y0)
-            {
-                LCD_InvertPixel(p);
-                p.y--;
-            }
-            p.x += 2;
-            while (p.y < Y0 + WHEIGHT)
-            {
-                LCD_InvertPixel(p);
-                p.y++;
-            }
-            p.x--;
-        }
-
-        LCD_FillRect((LCDPoint){
-                         X0 + cursorPos - 3, Y0 + WHEIGHT + 1},
-                     (LCDPoint){X0 + cursorPos + 3, Y0 + WHEIGHT + 3}, BackGrColor);
-        LCD_FillRect((LCDPoint){
-                         X0 + cursorPos - 2, Y0 + WHEIGHT + 1},
-                     (LCDPoint){X0 + cursorPos + 2, Y0 + WHEIGHT + 3}, TextColor);
-    }
+    const int x = X0 + (int)cursorPos;
+    LCD_VLine(LCD_MakePoint(x, Y0), WHEIGHT, CURSOR_COLOR);
+    if (FatLines)
+        LCD_VLine(LCD_MakePoint(x + 1, Y0), WHEIGHT, CURSOR_COLOR);
+    // position marker below the F axis
+    LCD_FillRect(LCD_MakePoint(X0 + cursorPos - 2, Y0 + WHEIGHT + 1),
+                 LCD_MakePoint(X0 + cursorPos + 2, Y0 + WHEIGHT + 3), CURSOR_COLOR);
 }
 
-static void DrawCursor()
+// Values at the cursor in a semi-transparent box next to the marker: right of
+// it while the marker is in the left half of the graph, left of it otherwise
+#define CI_W 132
+#define CI_PAD 7
+static void DrawCursorInfo(void)
 {
-    DrawCursor1();
-    if (BSP_LCD_GetActiveLayer() != activeLayerX)
-    {
-        BSP_LCD_SelectLayer(activeLayerX);
-        DrawCursor1();
-        BSP_LCD_SelectLayer(!activeLayerX);
-    }
-    else
-    {
-        BSP_LCD_SelectLayer(!activeLayerX);
-        DrawCursor1();
-        BSP_LCD_SelectLayer(activeLayerX);
-    }
-}
+    char ln[5][32];
+    const float complex rx = values[cursorPos];
+    const float swr = DSP_CalcVSWR(rx);
+    float fcur = (float)(FStart() / 1000.0 + (double)cursorPos * BSVALUES[span] / WWIDTH); // kHz
 
-static void DrawCursorText()
-{
-    float complex rx = values[cursorPos];                                //SmoothRX(cursorPos, f1 > (CFG_GetParam(CFG_PARAM_BAND_FMAX) / 1000) ? 1 : 0);
-    float ga = cabsf(OSL_GFromZ(rx, (float)CFG_GetParam(CFG_PARAM_R0))); //G magnitude
-
-    uint32_t fstart;
-    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
-        fstart = f1;
-    else
-        fstart = f1 - 500 * BSVALUES[span];
-
-    fcur = ((float)(fstart / 1000. + (float)cursorPos * BSVALUES[span] / WWIDTH)); ///1000.;
     if (fcur * 1000.f > (float)(CFG_GetParam(CFG_PARAM_BAND_FMAX) + 1))
         fcur = 0.f;
 
     float Q = 0.f;
-    if ((crealf(rx) > 0.1f) && (fabs(cimagf(rx)) > crealf(rx)))
-        Q = fabs(cimagf(rx) / crealf(rx));
+    if ((crealf(rx) > 0.1f) && (fabsf(cimagf(rx)) > crealf(rx)))
+        Q = fabsf(cimagf(rx) / crealf(rx));
     if (Q > 2000.f)
         Q = 2000.f;
-    LCD_FillRect(LCD_MakePoint(20, Y0 + WHEIGHT + 16), LCD_MakePoint(409, Y0 + WHEIGHT + 30), BackGrColor);
-    FONT_Print(FONT_FRAN, TextColor, BackGrColor, 20, Y0 + WHEIGHT + 16, "F: %.2f MHz    Z: %.1f%+.1fj     SWR: %.1f    MCL: %.2f dB    Q: %.1f  ",
-               fcur / 1000,
-               crealf(rx),
-               cimagf(rx),
-               DSP_CalcVSWR(rx),
-               (ga > 0.01f) ? (-10. * log10f(ga)) : 99.f, // Matched cable loss
-               Q);
+
+    snprintf(ln[0], sizeof ln[0], "F:  %.3f MHz", fcur / 1000);
+    snprintf(ln[1], sizeof ln[1], "Z:  %.1f %c j%.1f", crealf(rx), cimagf(rx) < 0 ? '-' : '+', fabsf(cimagf(rx)));
+    snprintf(ln[2], sizeof ln[2], "SWR:  %.2f", swr);
+    if ((grType == GRAPH_S11) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1))
+        snprintf(ln[3], sizeof ln[3], "S11:  %.2f dB", S11Calc(swr));
+    else
+    {
+        const float ga = cabsf(OSL_GFromZ(rx, (float)CFG_GetParam(CFG_PARAM_R0))); // |G|
+        snprintf(ln[3], sizeof ln[3], "MCL:  %.2f dB", (ga > 0.01f) ? (-10.f * log10f(ga)) : 99.f); // matched cable loss
+    }
+    snprintf(ln[4], sizeof ln[4], "Q:  %.1f", Q);
+
+    const int lh = FONT_GetHeight(FONT_FRAN) + 1;
+    int w = CI_W;
+    for (int i = 0; i < 5; i++)
+    {
+        const int tw = FONT_GetStrPixelWidth(FONT_FRAN, ln[i]) + 2 * CI_PAD;
+        if (tw > w)
+            w = tw;
+    }
+    const int h = 5 * lh + 2 * CI_PAD - 2;
+    int x, y = Y0 + 6;
+    if (grType == GRAPH_SMITH)
+    { // left of the chart, above the "<" and Z- buttons
+        x = 4;
+        y = 30;
+    }
+    else if (cursorPos < WWIDTH / 2)
+        x = X0 + (int)cursorPos + 8;
+    else
+        x = X0 + (int)cursorPos - 8 - w;
+    UI_Shade(x, y, w, h, LCD_RGB(10, 14, 22), 64); // 25 % colour, 25 % transparent
+
+    LCD_Rectangle(LCD_MakePoint(x, y), LCD_MakePoint(x + w - 1, y + h - 1), UI_EDGE);
+    for (int i = 0; i < 5; i++)
+    {
+    	 if(ColourSelection == 1) 	UI_Text(FONT_FRAN, x + CI_PAD, y + CI_PAD - 2 + i * lh, ln[i], i == 0 ? UI_ACC_DAY : UI_TXT_DAY);	//daylight
+    	 else 						UI_Text(FONT_FRAN, x + CI_PAD, y + CI_PAD - 2 + i * lh, ln[i], i == 0 ? UI_ACC : UI_TXT);				//inhouse
+    }
 }
 
-static void DrawCursorTextWithS11()
+static void RedrawWindow(void);
+
+// Moves the cursor: the whole frame is drawn again (hidden buffer, then shown)
+static void SetCursor(uint32_t idx)
 {
-    float complex rx = values[cursorPos]; //SmoothRX(cursorPos, f1 > (CFG_GetParam(CFG_PARAM_BAND_FMAX) / 1000) ? 1 : 0);
-    // float ga = cabsf(OSL_GFromZ(rx, (float)CFG_GetParam(CFG_PARAM_R0))); //G magnitude
+    if (idx > WWIDTH)
+        idx = WWIDTH;
+    if (idx == cursorPos && cursorVisible)
+        return;
+    ManualCursor = 1;
+    cursorPos = idx;
+    const uint32_t saved = isSaved;
+    RedrawWindow();
+    isSaved = saved;
+}
 
-    uint32_t fstart;
-    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
-        fstart = f1;
-    else
-        fstart = f1 - 500 * BSVALUES[span]; // / 2;
+static void CursorStep(int dir, int n)
+{
+    int t = (int)cursorPos + dir * n;
+    if (t < 0)
+        t = 0;
+    if (t > WWIDTH)
+        t = WWIDTH;
+    SetCursor((uint32_t)t);
+}
 
-    fcur = ((float)(fstart / 1000. + (float)cursorPos * BSVALUES[span] / WWIDTH)); ///1000.;
-    if (fcur * 1000.f > (float)(CFG_GetParam(CFG_PARAM_BAND_FMAX) + 1))
-        fcur = 0.f;
-    LCD_FillRect(LCD_MakePoint(X0 - 30, Y0 + WHEIGHT + 16), LCD_MakePoint(409, Y0 + WHEIGHT + 30), BackGrColor);
-    FONT_Print(FONT_FRAN, TextColor, BackGrColor, X0 - 30, Y0 + WHEIGHT + 16, "F: %.2f MHZ    Z: %.1f%+.1fj     SWR: %.1f     S11: %.2f dB  ",
-               fcur / 1000,
-               crealf(rx),
-               cimagf(rx),
-               DSP_CalcVSWR(rx),
-               S11Calc(DSP_CalcVSWR(rx)));
+// Tap = exactly one step; holding repeats after a pause and speeds up
+static void CursorHold(int dir)
+{
+    const uint32_t t0 = HAL_GetTick();
+    uint32_t next = t0 + 350;
+    CursorStep(dir, 1);
+    while (TOUCH_IsPressed())
+    {
+        const uint32_t now = HAL_GetTick();
+        BeepService();
+        if ((int32_t)(now - next) >= 0)
+        {
+            const uint32_t held = now - t0;
+            CursorStep(dir, (held > 2500) ? 4 : (held > 1200) ? 2 : 1);
+            next = now + 25;
+        }
+    }
 }
 
 static void DrawSavedText(void)
 {
-    static const char *txt = "  Snapshot saved  ";
-    FONT_Write(FONT_FRAN, LCD_WHITE, LCD_RGB(0, 60, 0), 165,
-               Y0 + WHEIGHT + 16 + 16, txt);
+    static const char *txt = "Snapshot saved";
+    UI_Box(150, FB_Y, 180, FB_H, UI_BAR, UI_GOOD, 1);
+    UI_TextC(FONT_FRAN, 150, FB_Y, 180, FB_H, txt, UI_GOOD);
     Sleep(2000);
     DrawFootText();
-    //DrawAutoText();
-}
-static int ManualCursor;
-
-static void DecrCursor()
-{
-    // if (!isMeasured)
-    //    return;
-    if (cursorPos == 0)
-        return;
-    ManualCursor = 1;
-    //AutoCursor=0;
-    if (cursorVisible == 1)
-        DrawCursor(); // delete the old cursor
-    cursorPos--;
-    DrawCursor();
-    cursorVisible = 1;
-    if ((grType == GRAPH_S11) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1))
-    {
-        DrawCursorTextWithS11();
-    }
-
-    else
-    {
-        DrawCursorText();
-    }
-    //TEXTBOX_DrawContext(&SWR1);
-    if (cursorChangeCount++ < 5)
-        Sleep(100); //Slow down at first steps
-    Sleep(5);
 }
 
-static void IncrCursor()
+//==============================================================================
+//                                   Grid
+//==============================================================================
+static void DrawGrid(GRAPHTYPE type)
 {
-    // if (!isMeasured)
-    //    return;
-    if (cursorPos >= WWIDTH)
-        return;
-    ManualCursor = 1;
-    //AutoCursor=0;
-    if (cursorVisible == 1)
-        DrawCursor(); // delete the old cursor
-    cursorPos++;
-    DrawCursor();
-    cursorVisible = 1;
-    if ((grType == GRAPH_S11) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1))
-    {
-        DrawCursorTextWithS11();
-    }
-    else
-    {
-        DrawCursorText();
-    }
-    //TEXTBOX_DrawContext(&SWR1);
-    if (cursorChangeCount++ < 5)
-        Sleep(100); //Slow down at first steps
-
-    Sleep(5);
-}
-
-static int ClearScreen = 1;
-
-static void DrawGrid(GRAPHTYPE grType) //
-{
-    int i;
+    char buf[96];
+    const uint32_t fstart = FStart();
+    const int centered = (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) != 0);
+    uint32_t pos = X0;
 
     LCD_FillRect((LCDPoint){X0 - 30, Y0}, (LCDPoint){X0 + WWIDTH + 2, Y0 + WHEIGHT + 3}, BackGrColor);
-    //cursorVisible=0;
-    FONT_Write(FONT_FRAN, LCD_BLACK, LCD_COLOR_LIGHTGREEN, X0 + 1, 0, modstr);
-    uint32_t fstart;
-    uint32_t pos = modstrw + 8 + X0; //WK
     LCD_FillRect((LCDPoint){pos, 0}, (LCDPoint){479, 20}, BackGrColor);
-    if (grType == GRAPH_RX) // R/X
+
+    if (type == GRAPH_RX) // R/X
     {
         //  Print colored R/X
         FONT_Write(FONT_FRAN, CurvColor, BackGrColor, pos, 0, " R");
@@ -808,262 +776,302 @@ static void DrawGrid(GRAPHTYPE grType) //
         pos += FONT_GetStrPixelWidth(FONT_FRAN, "X") + 1;
     }
 
-    if (0 == CFG_GetParam(CFG_PARAM_PAN_CENTER_F))
+    // Title (S11 writes its own one)
+    if (type != GRAPH_S11)
     {
-        fstart = f1;
-
-        if (grType == GRAPH_VSWR)
-            sprintf(buf, "VSWR graph: %.2f MHz + %s   (Z0 = %d)", (float)f1 / 1000000, BSSTR[span], (int)CFG_GetParam(CFG_PARAM_R0));
-        else if (grType == 3)
-            sprintf(buf, " VSWR/|X| graph: %.2f MHz +%s (Z0 = %d)", (float)f1 / 1000000, BSSTR[span], (int)CFG_GetParam(CFG_PARAM_R0));
+        const char *name = (type == GRAPH_VSWR) ? "VSWR graph" : " graph";
+        char z0[24] = "";
+        if (type == GRAPH_VSWR)
+            snprintf(z0, sizeof z0, " (Z0 = %d)", (int)CFG_GetParam(CFG_PARAM_R0));
+        if (centered)
+            snprintf(buf, sizeof buf, "%s: %.2f MHz +/- %s%s", name, f1 / 1e6, BSSTR_HALF[span], z0);
         else
-            sprintf(buf, " graph: %.2f MHz +%s", (float)f1 / 1000000, BSSTR[span]);
+            snprintf(buf, sizeof buf, "%s: %.2f MHz + %s%s", name, f1 / 1e6, BSSTR[span], z0);
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, pos, 0, buf);
     }
 
-    else
+    // Mark ham bands with colored background (runs of columns, not column by column)
     {
-        fstart = f1 - 500 * BSVALUES[span];
-
-        if (grType == GRAPH_VSWR)
-            sprintf(buf, " VSWR graph: %.2f MHz +/- %s (Z0 = %d)", (float)f1 / 1000000, BSSTR_HALF[span], (int)CFG_GetParam(CFG_PARAM_R0));
-        else if (grType == 3)
-            sprintf(buf, " VSWR/|X| graph: %.2f MHz +/- %s (Z0 = %d)", (float)f1 / 1000000, BSSTR_HALF[span], (int)CFG_GetParam(CFG_PARAM_R0));
-        else
-            sprintf(buf, " graph: %.2f MHz +/- %s", (float)f1 / 1000000, BSSTR_HALF[span]);
-    }
-
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, pos, 0, buf); //LCD_BLUE
-
-    //Mark ham bands with colored background
-    for (i = 0; i <= WWIDTH; i++)
-    {
-        uint32_t f = fstart / 1000 + (i * BSVALUES[span]) / WWIDTH;
-        if (IsFinHamBands(f))
+        int run = -1;
+        for (int i = 0; i <= WWIDTH + 1; i++)
         {
-            LCD_VLine(LCD_MakePoint(X0 + i, Y0), WHEIGHT, Color3); // (0, 0, 64) darkblue << >> yellow
+            int in = (i <= WWIDTH) && IsFinHamBands(fstart / 1000 + (i * BSVALUES[span]) / WWIDTH);
+            if (in && run < 0)
+                run = i;
+            else if (!in && run >= 0)
+            {
+                LCD_FillRect(LCD_MakePoint(X0 + run, Y0), LCD_MakePoint(X0 + i - 1, Y0 + WHEIGHT - 1), Color3);
+                run = -1;
+            }
         }
     }
 
-    //Draw F grid and labels
-    int lmod = 5;
-    int linediv = 10; //Draw vertical line every linediv pixels
-
-    for (i = 0; i <= WWIDTH / linediv; i++)
+    // F grid and labels: a vertical line every 10 pixels, label every 50
+    // label digits: enough that neighbouring labels differ (narrow spans), labels 100 px apart when long
+    const double fTop = (fstart + 1000.0 * BSVALUES[span]) / 1e6;
+    int dec = (fTop > 999.99) ? 0 : (fTop > 99.99) ? 1 : 2;
+    int need = 0;
+    while (need < 3 && (BSVALUES[span] / 8000.0) * pow(10, need) < 2.0)
+        need++;
+    if (need > dec)
+        dec = need;
+    const int intd = (fTop >= 1000) ? 4 : (fTop >= 100) ? 3 : (fTop >= 10) ? 2 : 1;
+    const int every = (intd + 1 + dec > 5) ? 10 : 5;
+    for (int i = 0; i <= WWIDTH / 10; i++)
     {
-        int x = X0 + i * linediv;
-        if ((i % lmod) == 0 || i == WWIDTH / linediv)
+        const int x = X0 + i * 10;
+        if ((i % 5) == 0)
         {
-            char fr[10];
-            float flabel = ((float)(fstart / 1000. + i * BSVALUES[span] / (WWIDTH / linediv))) / 1000.f;
-            if (flabel * 1000000.f > (float)(CFG_GetParam(CFG_PARAM_BAND_FMAX) + 1))
+            double fMHz = (fstart / 1000.0 + (double)i * BSVALUES[span] / (WWIDTH / 10)) / 1000.0;
+            if (fMHz * 1e6 > (double)(CFG_GetParam(CFG_PARAM_BAND_FMAX) + 1))
                 continue;
-            if (flabel > 999.99)
-                sprintf(fr, "%.1f", ((float)(fstart / 1000. + i * BSVALUES[span] / (WWIDTH / linediv))) / 1000.f);
-            else if (flabel > 99.99)
-                sprintf(fr, "%.2f", ((float)(fstart / 1000. + i * BSVALUES[span] / (WWIDTH / linediv))) / 1000.f);
-            else
-                sprintf(fr, "%.3f", ((float)(fstart / 1000. + i * BSVALUES[span] / (WWIDTH / linediv))) / 1000.f); // WK
-            int w = FONT_GetStrPixelWidth(FONT_SDIGITS, fr);
-            // FONT_Write(FONT_SDIGITS, LCD_WHITE, LCD_BLACK, x - w / 2, Y0 + WHEIGHT + 5, f);// WK
-            FONT_Write(FONT_FRAN, TextColor, BackGrColor, x - 8 - w / 2, Y0 + WHEIGHT + 3, fr);
-            LCD_VLine(LCD_MakePoint(x, Y0), WHEIGHT, WGRIDCOLOR);
-            LCD_VLine(LCD_MakePoint(x + 1, Y0), WHEIGHT, WGRIDCOLOR); // WK
+            char fr[16];
+            snprintf(fr, sizeof fr, "%.*f", dec, fMHz);
+            const int w = FONT_GetStrPixelWidth(FONT_FRAN, fr);
+            if ((i % every) == 0)
+                FONT_Write(FONT_FRAN, TextColor, BackGrColor, x - w / 2, Y0 + WHEIGHT + 3, fr);
+			LCD_VLine(LCD_MakePoint(x, Y0), WHEIGHT, axisColor);
+			LCD_VLine(LCD_MakePoint(x + 1, Y0), WHEIGHT, axisColor); // WK
         }
         else
         {
-            LCD_VLine(LCD_MakePoint(x, Y0), WHEIGHT, WGRIDCOLOR);
+            LCD_VLine(LCD_MakePoint(x, Y0), WHEIGHT, axisColor);
         }
     }
 
-    if ((grType == GRAPH_VSWR) || (grType == GRAPH_VSWR_Z) || (grType == GRAPH_VSWR_RX) || (grType == GRAPH_Smooth))
+    // SWR grid and labels
+    if ((type == GRAPH_VSWR) || (type == GRAPH_VSWR_Z) || (type == GRAPH_VSWR_RX) || (type == GRAPH_Smooth))
     {
-        if (loglog == 0)
+        static const float swrs[] = {1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10., 15., 20., 30.};
+        static const char labelsLin[] = {1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1};
+        static const char labelsLog[] = {1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0};
+        const char *labels = (loglog == 0) ? labelsLin : labelsLog;
+        const int nswrs = sizeof(swrs) / sizeof(swrs[0]);
+
+        for (int i = 0; i < nswrs; i++)
         {
-            //Draw SWR grid and labels
-            static const float swrs[] = {1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10., 13., 16., 20.};
-            static const char labels[] = {1, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 1, 1, 1};
-            static const int nswrs = sizeof(swrs) / sizeof(float);
-            for (i = 0; i < nswrs; i++)
+            if (loglog == 1 && swrs[i] > 20.f)
+                break; // LOG2 ends at SWR 20
+            int yofs = swrCurveOffset(swrs[i]);
+            if (labels[i])
             {
-                int yofs = swroffset(swrs[i]);
-                if (labels[i])
+                char s[12];
+                if ((int)(10 * swrs[i]) % 10 == 0) // WK
                 {
-                    char s[10];
-                    if ((int)(10 * swrs[i]) % 10 == 0) // WK
-                    {
-                        if (swrs[i] > 9.0)
-                            sprintf(s, "%d", (int)swrs[i]);
-                        else
-                            sprintf(s, " % d", (int)swrs[i]);
-                    }
+                    if (swrs[i] > 9.0)
+                        snprintf(s, sizeof s, "%d", (int)swrs[i]);
                     else
-                        sprintf(s, "%.1f", swrs[i]);
-                    // FONT_Write(FONT_SDIGITS, LCD_WHITE, LCD_BLACK, X0 - 15, WY(yofs) - 2, s);
-                    FONT_Write(FONT_FRAN, CurvColor, BackGrColor, X0 - 21, WY(yofs) - 12, s);
+                        snprintf(s, sizeof s, " % d", (int)swrs[i]);
                 }
-                LCD_HLine(LCD_MakePoint(X0, WY(yofs)), WWIDTH, WGRIDCOLOR);
+                else
+                    snprintf(s, sizeof s, "%.1f", swrs[i]);
+                FONT_Write(FONT_FRAN, CurvColor, BackGrColor, X0 - 21, WY(yofs) - 12, s);
             }
-        }
-        else
-        {
-            static const float swrsl[] = {1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10., 13., 16., 20.};
-            static const char labelsl[] = {1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1};
-            static const int nswrsl = sizeof(swrsl) / sizeof(float);
-            for (i = 0; i < nswrsl; i++)
-            {
-                int yofs = swroffset(14 * log10f(swrsl[i]) + 1);
-                if (labelsl[i])
-                {
-                    char s[10];
-                    if ((int)(10 * swrsl[i]) % 10 == 0) // WK
-                    {
-                        if (swrsl[i] > 9.0)
-                            sprintf(s, "%d", (int)swrsl[i]);
-                        else
-                            sprintf(s, " % d", (int)swrsl[i]);
-                    }
-                    else
-                        sprintf(s, "%.1f", swrsl[i]);
-                    // FONT_Write(FONT_SDIGITS, LCD_WHITE, LCD_BLACK, X0 - 15, WY(yofs) - 2, s);
-                    FONT_Write(FONT_FRAN, CurvColor, BackGrColor, X0 - 21, WY(yofs) - 12, s);
-                }
-                LCD_HLine(LCD_MakePoint(X0, WY(yofs)), WWIDTH, WGRIDCOLOR);
-            }
+            LCD_HLine(LCD_MakePoint(X0, WY(yofs)), WWIDTH, axisColor);
         }
     }
-    // for test:// if(grType == GRAPH_Smooth) SmoothOSL();
 }
 
-#define RXFAST_DIVIDE_FREQ autoScanFactor
-//#define FAST_DIVIDE_FREQ autoScanFactor
-
-static void ScanRXFast(void)
-{
-    uint64_t i;
-    uint32_t fstart;
-    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
-        fstart = f1;
-    else
-        fstart = f1 - 500 * BSVALUES[span];
-    // fstart *= 1000; //Convert to Hz
-
-    DSP_Measure(fstart, 1, 1, 1); //Fake initial run to let the circuit stabilize
-
-    for (i = 0; i <= WWIDTH; i += RXFAST_DIVIDE_FREQ)
-    {
-        uint32_t freq;
-        freq = fstart + (i * BSVALUES[span] * 1000) / WWIDTH;
-        if (freq == 0) //To overcome special case in DSP_Measure, where 0 is valid value
-            freq = 1;
-        DSP_Measure(freq, 1, 1, CFG_GetParam(CFG_PARAM_PAN_NSCANS));
-        float complex rx = DSP_MeasuredZ();
-        if (isnan(crealf(rx)) || isinf(crealf(rx)))
-            rx = 0.0f + cimagf(rx) * I;
-        if (isnan(cimagf(rx)) || isinf(cimagf(rx)))
-            rx = crealf(rx) + 0.0fi;
-        values[i] = rx;
-        LCDPoint pt;
-        if ((0 == (i % 32)) && TOUCH_Poll(&pt)) // break with a simple touch
-            break;
-    }
-    GEN_SetMeasurementFreq(0);
-    isMeasured = 1;
-
-    //Interpolate intermediate values
-    for (i = 0; i <= WWIDTH; i++)
-    {
-        uint32_t fr = i % RXFAST_DIVIDE_FREQ;
-        if (0 == fr)
-            continue;
-
-        int fi0, fi1, fi2;
-        if (i < RXFAST_DIVIDE_FREQ)
-        {
-            fi0 = i - fr;
-            fi1 = i + (RXFAST_DIVIDE_FREQ)-fr;
-            fi2 = i + (RXFAST_DIVIDE_FREQ * 2) - fr;
-        }
-        else
-        {
-            fi0 = i - RXFAST_DIVIDE_FREQ - fr;
-            fi1 = i - fr;
-            fi2 = i + (RXFAST_DIVIDE_FREQ - fr);
-        }
-        float complex G0 = OSL_GFromZ(values[fi0], 50.f);
-        float complex G1 = OSL_GFromZ(values[fi1], 50.f);
-        float complex G2 = OSL_GFromZ(values[fi2], 50.f);
-        float complex Gi = OSL_ParabolicInterpolation(G0, G1, G2, (float)fi0, (float)fi1, (float)fi2, (float)i);
-        values[i] = OSL_ZFromG(Gi, 50.f);
-    }
-    LCD_FillRect((LCDPoint){X0, Y0}, (LCDPoint){X0 + WWIDTH + 2, Y0 + WHEIGHT + 3}, BackGrColor);
-    //cursorVisible=0;
-}
-
+//==============================================================================
+//                                Measurements
+//==============================================================================
 static uint32_t Fs, Fp; // in Hz
 static float Cp, Rs;
 
-static void ScanRX(int selector)
+static float complex SanitizeZ(float complex z)
 {
-    //char str[15];
+    float re = crealf(z), im = cimagf(z);
+    if (!isfinite(re))
+        re = 0.0f;
+    if (!isfinite(im))
+        im = 0.0f;
+    return re + im * I;
+}
+
+// The graph is updated point by point: each measured point replaces the old
+// value of its column (columns skipped by the fast scan get a straight line
+// for now) and the frame is drawn again every SCAN_DRAW_MS.
+// Returns 1 when the scan is complete (values[] updated), 0 when a new touch
+// interrupted it (the previous values[] are restored and redrawn).
+#define SCAN_DRAW_MS 80
+// Columns between the measured points a and b: parabola through t0, t1, t2
+static void InterpSeg(int a, int b, int t0, int t1, int t2)
+{
+    if (b - a <= 1)
+        return;
+    const float complex G0 = OSL_GFromZ(values[t0], 50.f);
+    const float complex G1 = OSL_GFromZ(values[t1], 50.f);
+    const float complex G2 = OSL_GFromZ(values[t2], 50.f);
+    for (int k = a + 1; k < b; k++)
+    {
+        float complex Gi = OSL_ParabolicInterpolation(G0, G1, G2, (float)t0, (float)t1, (float)t2, (float)k);
+        values[k] = OSL_ZFromG(Gi, 50.f);
+    }
+}
+
+// Columns between the measured points t1 and t2: cubic on G through t0..t3
+// (parabola when the spacing is not even, i.e. next to the shortened last step)
+static void InterpSeg4(int t0, int t1, int t2, int t3)
+{
+    if (t2 - t1 <= 1)
+        return;
+    if (t1 - t0 != t2 - t1 || t3 - t2 != t2 - t1)
+    {
+        InterpSeg(t1, t2, t0, t1, t2);
+        return;
+    }
+    const float complex G0 = OSL_GFromZ(values[t0], 50.f), G1 = OSL_GFromZ(values[t1], 50.f);
+    const float complex G2 = OSL_GFromZ(values[t2], 50.f), G3 = OSL_GFromZ(values[t3], 50.f);
+    for (int k = t1 + 1; k < t2; k++)
+        values[k] = OSL_ZFromG(OSL_CubicInterpolation(G0, G1, G2, G3, (float)(k - t1) / (float)(t2 - t1)), 50.f);
+}
+
+static int ScanRXFast(int step)
+{
+    const uint32_t fstart = FStart();
+    const uint32_t deltaF = DeltaF();
+    const uint32_t nscans = CFG_GetParam(CFG_PARAM_PAN_NSCANS);
+    const int cubic = CFG_GetParam(CFG_PARAM_CUBIC) != 0;
+    const int first = !isMeasured; // nothing to show behind the new curve
+    int meas[WWIDTH + 2];
+    int m = 0;
+    int armed = !TOUCH_IsPressed(); // a finger that started the scan must not abort it
+    uint32_t lastPoll = HAL_GetTick();
+    uint32_t lastDraw = HAL_GetTick();
+
+    if (!first)
+        memcpy(scanBuf, values, sizeof values); // restored if the scan is interrupted
+    if (!genRunning)
+        DSP_Measure(fstart, 1, 1, 1); // settle only after the generator was off
+
+    scanning = 1;
+    for (int i = 0;;)
+    {
+        uint32_t freq = fstart + (uint32_t)i * deltaF;
+        if (freq == 0)
+            freq = 1;
+        DSP_Measure(freq, 1, 1, GEN_Scans(freq, nscans)); // "Sweep N scans" on the 7th harmonic
+        const float complex z = SanitizeZ(DSP_MeasuredZ());
+        if (m > 0)
+        { // columns between two measured points: straight line until the end
+            const int a = meas[m - 1];
+            for (int k = a + 1; k < i; k++)
+                values[k] = values[a] + (z - values[a]) * ((float)(k - a) / (float)(i - a));
+        }
+        values[i] = z;
+        meas[m++] = i;
+        if (step > 1 && m >= 3)
+        { // the segment just closed gets its final shape now, not at the end
+          // of the sweep (otherwise the whole curve changes at once)
+            if (m == 3)
+                InterpSeg(meas[0], meas[1], meas[0], meas[1], meas[2]);
+            if (!cubic)
+                InterpSeg(meas[m - 2], meas[m - 1], meas[m - 3], meas[m - 2], meas[m - 1]);
+            else
+            { // a segment needs a point on each side: final one step later; the last one: parabola
+                if (m >= 4)
+                    InterpSeg4(meas[m - 4], meas[m - 3], meas[m - 2], meas[m - 1]);
+                if (i >= WWIDTH)
+                    InterpSeg(meas[m - 2], meas[m - 1], meas[m - 3], meas[m - 2], meas[m - 1]);
+            }
+        }
+        genRunning = 1;
+        if (first)
+        {
+            isMeasured = 1;
+            drawEnd = i;
+        }
+
+        if (i >= WWIDTH)
+            break;
+
+        const uint32_t now = HAL_GetTick();
+        if ((now - lastDraw) >= SCAN_DRAW_MS)
+        {
+            cometHead = i;
+            RedrawWindow();
+            lastDraw = HAL_GetTick();
+        }
+        if ((now - lastPoll) >= 20) // time based, independent of NSCANS
+        {
+            lastPoll = now;
+            BeepService();
+            if (!TOUCH_IsPressed())
+                armed = 1;
+            else if (armed)
+            { // interrupted: back to the previous complete scan
+                if (first)
+                    isMeasured = 0;
+                else
+                    memcpy(values, scanBuf, sizeof values);
+                drawEnd = WWIDTH;
+                scanning = 0;
+                cometHead = -1;
+                redrawRequired = 1;
+                return 0;
+            }
+        }
+        i += step;
+        if (i > WWIDTH)
+            i = WWIDTH;
+    }
+    drawEnd = WWIDTH;
+    scanning = 0; // the next frame places the automatic cursor
+    cometHead = -1;
+
+    isMeasured = 1;
+    return 1;
+}
+
+// Quartz: full scan (every column) of the range set by f1 / span; selector == 1: only compute Cp (C0).
+// poll(i) is called at every point (progress, EXIT); nonzero stops the scan. Returns 0 when stopped.
+static int ScanRX(int selector, int (*poll)(int i))
+{
     float complex rx, rx0;
-    float newX = 0.f, oldX = 0.f, MaxX, absX;
-    uint32_t i, k, sel, imax = 0;
-    uint32_t fstart, freq1, deltaF;
+    float newX = 0.f, oldX = 0.f, MaxX = 0.f, absX;
+    uint32_t sel = 0, imax = 0;
+    uint32_t freq1;
 
-    f1 = CFG_GetParam(CFG_PARAM_PAN_F1);
-    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
-        fstart = f1;
-    else
-        fstart = f1 - 500 * BSVALUES[span]; // 2;
-    //fstart *= 1000; //Convert to Hz
+    const uint32_t fstart = FStart(); // f1 / span set by the caller (was overwritten with the sweep's PAN_F1)
+    const uint32_t deltaF = DeltaF();
+    const uint32_t k = CFG_GetParam(CFG_PARAM_PAN_NSCANS);
 
-    freq1 = fstart - 150000;
-    if (freq1 < 100000)
-        freq1 = 100000;
-    DSP_Measure(freq1, 1, 1, 3); //Fake initial run to let the circuit stabilize
-    rx0 = DSP_MeasuredZ();
-    Sleep(20);
+    freq1 = (fstart > 150000u) ? (fstart - 150000u) : 0u;
+    if (freq1 < 100000u)
+        freq1 = 100000u;
+    DSP_Measure(freq1, 1, 1, 3); // Fake initial run to let the circuit stabilize
 
     DSP_Measure(freq1, 1, 1, 3);
-
     rx0 = DSP_MeasuredZ();
 
-    float r = fabsf(crealf(rx0)); //calculate Cp (quartz)
+    float r = fabsf(crealf(rx0)); // calculate Cp (quartz)
     float im = cimagf(rx0);
     float xp = 1.0f;
 
-    if (im * im > 0.0025)
-        xp = im + r * (r / im); // else xp=im=-10000.0f;// ??
+    if (im * im > 0.0025f)
+        xp = im + r * (r / im);
 
-    Cp = -1 / (6.2832 * freq1 * xp);
+    Cp = -1.0f / (6.2832f * (float)freq1 * xp);
 
     if (selector == 1)
-        return;
+        return 1;
 
-    deltaF = (BSVALUES[span] * 1000) / WWIDTH;
-    MaxX = 0;
-    sel = 0;
-    k = CFG_GetParam(CFG_PARAM_PAN_NSCANS);
-
-    //int beforeDispTag = -1;
-    //int newDispTag = 0;
-    for (i = 0; i <= WWIDTH; i++)
+    for (uint32_t i = 0; i <= WWIDTH; i++)
     {
-
         freq1 = fstart + i * deltaF;
-        if (freq1 == 0) //To overcome special case in DSP_Measure, where 0 is valid value
+        if (freq1 == 0) // To overcome special case in DSP_Measure, where 0 is valid value
             freq1 = 1;
         DSP_Measure(freq1, 1, 1, k);
         rx = DSP_MeasuredZ();
 
-        if (isnan(crealf(rx)) || isinf(crealf(rx)))
+        if (!isfinite(crealf(rx)))
         {
             if (i > 0)
                 rx = crealf(values[i - 1]) + cimagf(rx) * I;
             else
                 rx = 0.0f + cimagf(rx) * I;
         }
-        if (isnan(cimagf(rx)) || isinf(cimagf(rx)))
+        if (!isfinite(cimagf(rx)))
         {
             if (i > 0)
                 rx = crealf(rx) + cimagf(values[i - 1]) * I;
@@ -1103,681 +1111,372 @@ static void ScanRX(int selector)
                 }
             }
         }
-        //FONT_Write(FONT_FRAN, LCD_RED, LCD_BLACK, 450, 0, "dP");
-        //Sleep(10);
         values[i] = rx;
         oldX = newX;
-        LCD_SetPixel(LCD_MakePoint(X0 + i, 135), LCD_BLUE); // progress line
-        LCD_SetPixel(LCD_MakePoint(X0 + i, 136), LCD_BLUE);
+        if (poll && poll((int)i))
+        {
+            GEN_SetMeasurementFreq(0);
+            return 0;
+        }
     }
-    FONT_Write(FONT_FRAN, LCD_RED, LCD_BLACK, 420, 0, "     ");
     GEN_SetMeasurementFreq(0);
     isMeasured = 1;
-    LCD_FillRect((LCDPoint){
-                     X0, Y0 + WHEIGHT + 1},
-                 (LCDPoint){X0 + WWIDTH + 2, Y0 + WHEIGHT + 3}, BackGrColor);
+    drawEnd = WWIDTH;
+    return 1;
 }
 
-//Calculates average R and X of SMOOTHWINDOW measurements around frequency
-//In the beginning and the end of measurement data missing measurements are replaced
-//with first and last measurement respectively.
-static float complex SmoothRX(int idx, int useHighSmooth)
-{
-    int i;
-    float complex sample;
-    float resr = 0.0f;
-    float resx = 0.0f;
-    int smoothofs;
-    int smoothwindow;
-    if (useHighSmooth)
-    {
-        smoothofs = SMOOTHOFS_HI;
-        smoothwindow = SMOOTHWINDOW_HI;
-    }
-    else
-    {
-        smoothofs = SMOOTHOFS;
-        smoothwindow = SMOOTHWINDOW;
-    }
-    for (i = -smoothofs; i <= smoothofs; i++)
-    {
-        if ((idx + i) < 0)
-            sample = values[0];
-        else if ((idx + i) >= (WWIDTH - 1))
-            sample = values[WWIDTH - 1];
-        else
-            sample = values[idx + i];
-        resr += crealf(sample);
-        resx += cimagf(sample);
-    }
-    resr /= smoothwindow;
-    resx /= smoothwindow;
-    return resr + resx * I;
-}
-static uint32_t MinSWR;
-static uint32_t MinIndex;
-
+//==============================================================================
+//                                   Graphs
+//==============================================================================
 static void DrawVSWR(void)
 {
     FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, X0 - 46, 1, "S");
     FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, 0, 31, "W");
     FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, X0 - 46, 61, "R");
     if (grType == GRAPH_VSWR_Z)
-        FONT_Write(FONT_FRANBIG, LCD_RED, BackGrColor, X0 + 405, Y0 + 40, "|Z|");
+        FONT_Write(FONT_FRANBIG, LCD_RED, BackGrColor, X0 + 405, Y0 + 10, "|Z|"); // above the M buttons
     if (!isMeasured)
         return;
-    //BSP_LCD_SelectLayer(1);
-    //BSP_LCD_SetTransparency(1,0);
 
-    //BSP_LCD_FillRect(X0,Y0,WWIDTH,WHEIGHT);
+    UpdateSmooth();
 
-    MinSWR = 0;
-    MinIndex = 9999;
-    float MaxZ, MinZ, factorA, factorB;
-    int lastoffset = 0;
-    int lastoffset_sm = 0;
-    int i, x;
-    float swr_float, swr_float_sm;
-    int offset_log; //, offset_log_sm;
-    int offset;
-    int offset_sm;
-    for (i = 0; i <= WWIDTH; i++)
+    float minSwr = INFINITY;
+    int minIdx = 0, lastOff = 0;
+    for (int i = 0; i <= drawEnd; i++)
     {
-        swr_float = DSP_CalcVSWR(values[i]);
-        swr_float_sm = DSP_CalcVSWR(SmoothRX(i, f1 > (CFG_GetParam(CFG_PARAM_BAND_FMAX)) ? 1 : 0));
-        offset_log = 14 * log10f(swr_float) + 1;
-        if (loglog == 1)
+        const int off = swrCurveOffset(DSP_CalcVSWR(smoothVals[i]));
+        const float swr = DSP_CalcVSWR(values[i]); // minimum from the measured, not the smoothed data
+        if (swr < minSwr)
         {
-            offset = swroffset(offset_log);
-            offset_sm = swroffset(14 * log10f(swr_float_sm) + 1);
+            minSwr = swr;
+            minIdx = i;
         }
-        else
-        {
-            offset = swroffset(swr_float);
-            offset_sm = swroffset(swr_float_sm);
-        }
-        int x = X0 + i;
-        if (WY(offset_sm) > MinSWR) //offset
-        {
-            MinSWR = WY(offset_sm);
-            MinIndex = i;
-        }
-
-        if (i == 0)
-        {
-            LCD_SetPixel(LCD_MakePoint(x, 271 - WY(offset_sm)), CurvColor);
-        }
-        else
-        {
-            LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset_sm)), LCD_MakePoint(x, WY(offset_sm)), CurvColor);
-            if (FatLines)
-            {
-                LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset_sm) - 1), LCD_MakePoint(x, WY(offset_sm) - 1), CurvColor);
-                LCD_Line(LCD_MakePoint(x - 2, WY(lastoffset_sm) - 1), LCD_MakePoint(x - 1, WY(offset_sm) - 1), CurvColor);
-                LCD_Line(LCD_MakePoint(x, WY(lastoffset_sm) - 1), LCD_MakePoint(x + 1, WY(offset_sm) + 1), CurvColor);
-            }
-        }
-
-        lastoffset = offset;
-        lastoffset_sm = offset_sm;
+        if (i > 0)
+            DrawSeg(X0 + i - 1, WY(lastOff), X0 + i, WY(off), CurvColor);
+        lastOff = off;
     }
-
-    if ((AutoCursor == 2) || ((AutoCursor == 1) && (ManualCursor == 0)))
-    {
-
-        cursorPos = MinIndex;
-    }
+    ApplyAutoCursor(minIdx);
 
     if (grType == GRAPH_VSWR_Z)
     {
-        float impedance;
-        int yofs, yofs_sm;
-        lastoffset = 0;
-        lastoffset_sm = 0;
-        MaxZ = 0;
-        MinZ = 999999.;
-        for (i = 0; i <= WWIDTH; i++)
-        {
-            impedance = cimagf(values[i]) * cimagf(values[i]) + crealf(values[i]) * crealf(values[i]);
-            impedance = sqrtf(impedance);
-            if (impedance < MinZ)
-                MinZ = impedance;
-            if (impedance > MaxZ)
-                MaxZ = impedance;
-        }
-        if (MinZ < 2)
-            MinZ = 2;
-        if (MaxZ / MinZ < 2)
-        {
-            MaxZ = 1.5f * MinZ;
-            MinZ = 0.5f * MinZ;
-        }
-        factorA = 200. / (MaxZ - MinZ);
-        factorB = -200. * MinZ / (MaxZ - MinZ);
-        for (i = 0; i <= WWIDTH; i++)
-        {
-            impedance = cimagf(values[i]) * cimagf(values[i]) + crealf(values[i]) * crealf(values[i]);
-            impedance = sqrtf(impedance);
-            yofs = factorA * impedance + factorB;
-            x = X0 + i;
+        float zmag[WWIDTH + 1];
+        float maxZ = 0.f, minZ = 999999.f;
 
-            if (yofs > WHEIGHT)
-                yofs = WHEIGHT; // DH1AKF 05.10.2020
-            if (yofs < 0)
-                yofs = 0;
-            if (yofs_sm > WHEIGHT)
-                yofs_sm = WHEIGHT;
-            if (yofs_sm < 0)
-                yofs_sm = 0;
-
-            if (i == 0)
-            {
-                LCD_SetPixel(LCD_MakePoint(x, WY(yofs)), LCD_RED);
-                LCD_SetPixel(LCD_MakePoint(x, WY(yofs) + 1), LCD_RED);
-            }
-            else
-            {
-                LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset)), LCD_MakePoint(x, WY(yofs)), LCD_RED);
-                if (FatLines)
-                {
-                    LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset) + 1), LCD_MakePoint(x, WY(yofs) + 1), LCD_RED);
-                    LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset) + 2), LCD_MakePoint(x, WY(yofs) + 2), LCD_RED);
-                }
-            }
-            lastoffset = yofs;
-            lastoffset_sm = yofs_sm;
+        for (int i = 0; i <= drawEnd; i++)
+        {
+            float re = crealf(values[i]), im = cimagf(values[i]);
+            zmag[i] = sqrtf(re * re + im * im);
+            if (zmag[i] < minZ)
+                minZ = zmag[i];
+            if (zmag[i] > maxZ)
+                maxZ = zmag[i];
         }
-        DrawX_Scale(MaxZ, MinZ);
+        if (minZ < 2)
+            minZ = 2;
+        if (maxZ / minZ < 2)
+        {
+            maxZ = 1.5f * minZ;
+            minZ = 0.5f * minZ;
+        }
+        const float factorA = 200.f / (maxZ - minZ);
+        const float factorB = -200.f * minZ / (maxZ - minZ);
+        int lastY = 0;
+        for (int i = 0; i <= drawEnd; i++)
+        {
+            const int yofs = ClampInt(factorA * zmag[i] + factorB, 0, WHEIGHT);
+            if (i > 0)
+                DrawSeg(X0 + i - 1, WY(lastY), X0 + i, WY(yofs), LCD_RED);
+            lastY = yofs;
+        }
+        DrawX_Scale(maxZ, minZ);
     }
     else if (grType == GRAPH_VSWR_RX)
     {
         DrawRX(0, 1);
     }
-
-    //    DrawCursor();
-    //   cursorVisible=1;
 }
 
-static void LoadBkups()
+static void DrawS11(void)
 {
-    //Load saved frequency and span values from config file
-    uint32_t fbkup = CFG_GetParam(CFG_PARAM_PAN_F1);
-    if (fbkup != 0 && fbkup >= BAND_FMIN && fbkup <= CFG_GetParam(CFG_PARAM_BAND_FMAX) && (fbkup % 100) == 0)
-    {
-        f1 = fbkup;
-    }
-    else
-    {
-        f1 = 14000000;
-        CFG_SetParam(CFG_PARAM_PAN_F1, f1);
-        CFG_SetParam(CFG_PARAM_PAN_SPAN, BS400);
-        CFG_Flush();
-    }
+    static float s11v[WWIDTH + 1];
+    char buf[48];
 
-    int spbkup = CFG_GetParam(CFG_PARAM_PAN_SPAN);
-    if (spbkup <= BS1000M) // DL8MBY
-    {
-        span = (BANDSPAN)spbkup;
-    }
-    else
-    {
-        span = BS400;
-        CFG_SetParam(CFG_PARAM_PAN_SPAN, span);
-        CFG_Flush();
-    }
-
-    autoScanFactor = CFG_GetParam(CFG_PARAM_PAN_AUTOSPEED);
-}
-
-/*
-   This function is based on:
-   "Nice Numbers for Graph Labels" article by Paul Heckbert
-   from "Graphics Gems", Academic Press, 1990
-   nicenum: find a "nice" number approximately equal to x.
-   Round the number if round=1, take ceiling if round=0
- */
-static float nicenum(float x, int round)
-{
-    int expv; /* exponent of x */
-    float f;  /* fractional part of x */
-    float nf; /* nice, rounded fraction */
-
-    expv = floorf(log10f(x));
-    f = x / powf(10., expv); /* between 1 and 10 */
-    if (round)
-    {
-        if (f < 1.5)
-            nf = 1.;
-        else if (f < 3.)
-            nf = 2.;
-        else if (f < 7.)
-            nf = 5.;
-        else
-            nf = 10.;
-    }
-    else
-    {
-        if (f <= 1.)
-            nf = 1.;
-        else if (f <= 2.)
-            nf = 2.;
-        else if (f <= 5.)
-            nf = 5.;
-        else
-            nf = 10.;
-    }
-    return nf * powf(10., expv);
-}
-
-static void DrawS11()
-{
     FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, Y0 - 18, "S ");
     FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, Y0 + 8, "1 ");
     FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, Y0 + 34, "1 ");
-    int i;
-    int j;
-    float minS11;
     if (!isMeasured)
         return;
-    if (holdScale == 0)
-    {
-        //Find min value among scanned S11 to set up scale
-        minS11 = 0.f;
-        for (i = 0; i <= WWIDTH; i++)
-        {
-            if (S11Calc(DSP_CalcVSWR(values[i])) < minS11)
-                minS11 = S11Calc(DSP_CalcVSWR(values[i]));
-        }
 
-        if (minS11 < -60.f)
-            minS11 = -60.f;
-        MIN_S11 = minS11;
+    for (int i = 0; i <= drawEnd; i++)
+        s11v[i] = S11Calc(DSP_CalcVSWR(values[i]));
+
+    // Find min value among scanned S11 to set up scale. A held scale (continuous scan) only
+    // grows: it may come from other data (e.g. TYPE changed while scanning) and cut the curve.
+    float minS11 = 0.f;
+    for (int i = 0; i <= drawEnd; i++)
+    {
+        if (s11v[i] < minS11)
+            minS11 = s11v[i];
     }
+    if (minS11 < -60.f)
+        minS11 = -60.f;
+    if (minS11 > -1.f)
+        minS11 = -1.f;
+    if (holdScale == 0 || minS11 < MIN_S11)
+        MIN_S11 = minS11;
     else
         minS11 = MIN_S11;
 
-    int nticks = 14; //Max number of intermediate ticks of labels
-    float range = nicenum(-minS11, 0);
-    float d = nicenum(range / (nticks - 1), 1);
-    float graphmin = floorf(minS11 / d) * d;
-    float graphmax = 0.f;
-    float grange = graphmax - graphmin;
-    float nfrac = MAX(-floorf(log10f(d)), 0); // # of fractional digits to show
-    char str[30];
+    const int nticks = 14; // Max number of intermediate ticks of labels
+    const float range = nicenum(-minS11, 0);
+    const float d = nicenum(range / (nticks - 1), 1);
+    const float graphmin = floorf(minS11 / d) * d;
+    const float grange = -graphmin; // graphmax = 0
+    int nfrac = (int)fmaxf(-floorf(log10f(d)), 0.f);
     if (nfrac > 4)
         nfrac = 4;
-    sprintf(str, "%%.%df", (int)nfrac); // simplest axis labels
 
-    //Draw horizontal lines and labels
-    int yofs = 0;
-    //int yofs_sm = 0;
-    float labelValue;
-
-#define S11OFFS(s11) ((int)roundf(((s11 - graphmin) * WHEIGHT) / grange) + 1)
-
-    for (labelValue = graphmin; labelValue < graphmax + (.5 * d); labelValue += d)
+    // Horizontal lines and labels
+    for (int n = 0; n < 60; n++)
     {
-        sprintf(buf, str, labelValue); //Get label string in buf
-        yofs = S11OFFS(labelValue);
-        FONT_Write(FONT_FRAN, TextColor, BackGrColor, X0 - 21, WY(yofs) - 12, buf); // FONT_SDIGITS WK
-                                                                                    /* if (roundf(labelValue) == 0)
-            LCD_HLine(LCD_MakePoint(X0, WY(S11OFFS(0.f))), WWIDTH, WGRIDCOLOR);
-        else*/
-        LCD_HLine(LCD_MakePoint(X0, WY(yofs)), WWIDTH, WGRIDCOLOR);
+        const float labelValue = graphmin + (float)n * d;
+        if (labelValue >= 0.5f * d)
+            break;
+        const int yofs = ClampInt(((labelValue - graphmin) * WHEIGHT) / grange, -1000, 1000) + 1;
+        snprintf(buf, sizeof buf, "%.*f", nfrac, (double)labelValue);
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, X0 - 21, WY(yofs) - 12, buf);
+        LCD_HLine(LCD_MakePoint(X0, WY(yofs)), WWIDTH, axisColor);
     }
 
-    uint16_t lasty = 0;
-    int MaxJ = 0, maxY = 0;
-    for (j = 0; j <= WWIDTH; j++)
+    int lasty = 0, maxY = 0, maxJ = 0;
+    for (int j = 0; j <= drawEnd; j++)
     {
-        int offset = roundf((WHEIGHT / (-graphmin)) * S11Calc(DSP_CalcVSWR(values[j])));
-
-        uint16_t y = WY(offset + WHEIGHT);
-        if (y > (WHEIGHT + Y0))
+        const float s = ClampF(s11v[j], graphmin, 0.f);
+        const int offset = (int)roundf((WHEIGHT / (-graphmin)) * s); // <= 0
+        int y = Y0 - offset;
+        if (y > WHEIGHT + Y0)
             y = WHEIGHT + Y0;
-        int x = X0 + j;
         if (maxY < y)
         {
             maxY = y;
-            MaxJ = j;
+            maxJ = j;
         }
-        if (j == 0)
-        {
-            LCD_SetPixel(LCD_MakePoint(x, y), CurvColor);
-        }
-        else
-        {
-            if (FatLines)
-            {
-                LCD_Line(LCD_MakePoint(x - 1, lasty), LCD_MakePoint(x, y), CurvColor); // LCD_GREEN WK
-                LCD_Line(LCD_MakePoint(x - 1, lasty + 1), LCD_MakePoint(x, y + 1), CurvColor);
-            }
-            LCD_Line(LCD_MakePoint(x, lasty), LCD_MakePoint(x + 1, y), CurvColor);
-        }
+        if (j > 0)
+            DrawSeg(X0 + j - 1, lasty, X0 + j, y, CurvColor);
         lasty = y;
     }
-    if ((AutoCursor == 2) || ((AutoCursor == 1) && (ManualCursor == 0)))
-    {
-        cursorPos = MaxJ;
-    }
-    FONT_Write(FONT_FRAN, LCD_BLACK, LCD_COLOR_LIGHTGREEN, X0 + 1, 0, modstr);
+    ApplyAutoCursor(maxJ);
+
     if (0 == CFG_GetParam(CFG_PARAM_PAN_CENTER_F))
-        sprintf(str, "S11 graph: %.2f MHz +%s", (float)f1 / 1000000, BSSTR[span]);
+        snprintf(buf, sizeof buf, "S11 graph: %.2f MHz +%s", f1 / 1e6, BSSTR[span]);
     else
-        sprintf(str, "S11 graph: %.2f MHz +/- %s", (float)f1 / 1000000, BSSTR_HALF[span]);
-    FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 160, 0, str);
-    //DrawCursor();
+        snprintf(buf, sizeof buf, "S11 graph: %.2f MHz +/- %s", f1 / 1e6, BSSTR_HALF[span]);
+    FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 160, 0, buf);
 }
 
 void DrawX_Scale(float MaxZ, float MinZ)
 {
-    float labelValue, d, factorA, factorB;
-    int yofs;
-    char str[20];
-    int nticks = 7; //Max number of intermediate ticks of labels 8
-    float range_i = nicenum(MaxZ - MinZ, 0);
-    d = nicenum(range_i / (nticks - 1), 1);
-    float graphmin_i = floorf(MinZ / d) * d;
-    float graphmax_i = MaxZ * 0.95; //ceilf(MaxZ / d) * d;
-    //float grange_i = graphmax_i - graphmin_i;
-    float nfrac_i = MAX(-floorf(log10f(d)), 0); // # of fractional digits to show
+    char buf[24];
+    const int nticks = 7; // Max number of intermediate ticks of labels
+    const float range = nicenum(MaxZ - MinZ, 0);
+    const float d = nicenum(range / (nticks - 1), 1);
+    const float graphmin = floorf(MinZ / d) * d;
+    const float graphmax = MaxZ * 0.95f;
+    int nfrac = (int)fmaxf(-floorf(log10f(d)), 0.f);
+    if (nfrac > 3)
+        nfrac = 3;
 
-    if (nfrac_i > 3)
-        nfrac_i = 3;
-    sprintf(str, "%%.%df", (int)nfrac_i); // simplest axis labels
+    const float factorA = 200.f / (MaxZ - MinZ);
+    const float factorB = -200.f * MinZ / (MaxZ - MinZ);
 
-    //Draw  labels
-    yofs = 0;
-
-    factorA = 200. / (MaxZ - MinZ);
-    factorB = -200. * MinZ / (MaxZ - MinZ);
-    for (labelValue = graphmin_i; labelValue < graphmax_i + (.5 * d); labelValue += d)
+    for (int n = 0; n < 40; n++)
     {
-        if (graphmax_i >= 10000)
-            sprintf(buf, "%.0f k", labelValue / 1000);
+        const float labelValue = graphmin + (float)n * d;
+        if (labelValue >= graphmax + 0.5f * d)
+            break;
+        if (graphmax >= 10000)
+            snprintf(buf, sizeof buf, "%.0f k", (double)(labelValue / 1000));
         else
-            sprintf(buf, str, labelValue); //Get label string in buf
-        yofs = factorA * labelValue + factorB;
+            snprintf(buf, sizeof buf, "%.*f", nfrac, (double)labelValue);
+        const int yofs = ClampInt(factorA * labelValue + factorB, -1000, 1000);
         if (yofs < WHEIGHT - 12)
-            FONT_Write(FONT_FRAN, LCD_RED, BackGrColor, 425, WY(yofs) - 12, buf);
+            FONT_Write_RightAlign(FONT_FRAN, LCD_RED, BackGrColor, 400, WY(yofs) - 12, X0 + WWIDTH - 2, buf);
     }
 }
 
-static void DrawRX(int SelQu, int SelEqu) // SelQu=1, if quartz measurement  SelEqu=1, if equal scales
+// SelQu=1: quartz measurement (X scale left, R scale right, both outside the graph)   SelEqu=1: equal R and X scales
+static void DrawRX(int SelQu, int SelEqu)
 {
-#define LimitR 1999.f
-    float LimitX;
-    int i; //, imax;
-    int x, RXX0;
-    int32_t RCurvColor;
-    if (SelEqu == 0)
-        RCurvColor = CurvColor;
-    else
-        RCurvColor = TextColor;
+    char buf[24];
+    const int rxx0 = X0; // as the grid of DrawGrid (the quartz graph used 21: curves 30 px left of the grid)
+    const float limitX = SelQu ? 99999.f : LIMIT_R;
+    const LCDColor rColor = SelEqu ? TextColor : CurvColor;
+
     if (SelQu == 0)
     {
-        LimitX = LimitR;
-        RXX0 = X0;
-    }
-    else
-    {
-        LimitX = 99999.f;
-        RXX0 = 21;
-    }
-    if (SelQu == 0)
-    {
-        FONT_Write(FONT_FRANBIG, RCurvColor, BackGrColor, RXX0 + 412, Y0 - 18, "R");
-        FONT_Write(FONT_FRANBIG, TextColor, LCD_RED, RXX0 + 412, Y0 + 28, "X");
+        FONT_Write(FONT_FRANBIG, rColor, BackGrColor, rxx0 + 412, Y0 - 18, "R");
+        FONT_Write(FONT_FRANBIG, TextColor, LCD_RED, rxx0 + 412, Y0 + 10, "X"); // as high as |Z|, above the M buttons
     }
     if (!isMeasured)
         return;
-    //Find min and max values among scanned R and X to set up scale
 
-    float minRXr = 1000000.f, minRXi = 1000000.f;
-    float maxRXr = -1000000.f, maxRXi = -1000000.f;
-    for (i = 0; i <= WWIDTH; i++)
+    UpdateSmooth();
+
+    // Find min and max values among scanned R and X to set up scale
+    float minR = 1000000.f, minI = 1000000.f;
+    float maxR = -1000000.f, maxI = -1000000.f;
+    for (int i = 0; i <= drawEnd; i++)
     {
-        if (crealf(values[i]) < minRXr)
-            minRXr = crealf(values[i]);
-        if (cimagf(values[i]) < minRXi)
-            minRXi = cimagf(values[i]);
-        if (crealf(values[i]) > maxRXr)
-            maxRXr = crealf(values[i]);
-        if (cimagf(values[i]) > maxRXi)
-        {
-            maxRXi = cimagf(values[i]);
-            //if(cimagf(values[i+1])<=maxRXi)
-            //    imax=i;
-        }
+        const float re = crealf(values[i]), im = cimagf(values[i]);
+        if (re < minR)
+            minR = re;
+        if (im < minI)
+            minI = im;
+        if (re > maxR)
+            maxR = re;
+        if (im > maxI)
+            maxI = im;
     }
-
-    if (minRXr < -LimitR)
-        minRXr = -LimitR;
-    if (maxRXr > LimitR)
-        maxRXr = LimitR;
-
-    if (minRXi < -LimitX) // 1999.f or 49999.f
-        minRXi = -LimitX;
-    if (maxRXi > LimitX)
-        maxRXi = LimitX;
+    minR = fmaxf(minR, -LIMIT_R);
+    maxR = fminf(maxR, LIMIT_R);
+    minI = fmaxf(minI, -limitX);
+    maxI = fminf(maxI, limitX);
 
     if (SelEqu == 1)
     {
-        if (maxRXr < maxRXi)
-            maxRXr = maxRXi;
-        else
-            maxRXi = maxRXr;
-        if (minRXr > minRXi)
-            minRXr = minRXi;
-        else
-            minRXi = minRXr;
+        maxR = maxI = fmaxf(maxR, maxI);
+        minR = minI = fminf(minR, minI);
     }
-    if (maxRXr - minRXr < 40)
+    if (maxR - minR < 40)
     {
-        maxRXr += 20;
-        minRXr -= 10;
+        maxR += 20;
+        minR -= 10;
     }
-    if (maxRXi - minRXi < 40)
+    if (maxI - minI < 40)
     {
-        maxRXi += 20;
-        minRXi -= 10;
+        maxI += 20;
+        minI -= 10;
     }
 
-    int nticks = 8; //Max number of intermediate ticks of labels
-    float range_r = nicenum(maxRXr - minRXr, 0);
+    Axis ar, ax;
+    AxisInit(&ar, minR, maxR, 8, 4);
+    AxisInit(&ax, minI, maxI, 8, 4);
 
-    float d = nicenum(range_r / (nticks - 1), 1);
-    float graphmin_r = floorf(minRXr / d) * d;
-    float graphmax_r = ceilf(maxRXr / d) * d;
-    float grange_r = graphmax_r - graphmin_r;
-    float nfrac_r = MAX(-floorf(log10f(d)), 0); // # of fractional digits to show
-    char str[20];
-    if (nfrac_r > 4)
-        nfrac_r = 4;
-    sprintf(str, "%%.%df", (int)nfrac_r); // simplest axis labels
-
-    //Draw horizontal lines and labels
-    int yofs = 0;
-    int yofs_sm = 0;
-    float labelValue;
-
-#define RXOFFS(rx) ((int)roundf(((rx - graphmin_r) * WHEIGHT) / grange_r) + 1)
-
-    for (labelValue = graphmin_r; labelValue < graphmax_r + (.5 * d); labelValue += d)
+    // R grid and labels
+    for (int n = 0, nn = AxisSteps(&ar); n <= nn; n++)
     {
-        yofs = RXOFFS(labelValue);
-        sprintf(buf, str, labelValue);                                              //Get label string in buf
-        if (SelEqu == 0)                                                            // print only if we don't have equal scales
-            FONT_Write(FONT_FRAN, RCurvColor, BackGrColor, 27, WY(yofs) - 12, buf); // WK
-        if (roundf(labelValue) == 0)
-            LCD_HLine(LCD_MakePoint(RXX0, WY(RXOFFS(0.f))), WWIDTH, WGRIDCOLORBR);
-        else
-            LCD_HLine(LCD_MakePoint(RXX0, WY(yofs)), WWIDTH, WGRIDCOLOR);
-    }
-
-    //Now draw R graph
-    int lastoffset = 0;
-    int lastoffset_sm = 0;
-
-    for (i = 0; i <= WWIDTH; i++)
-    {
-        float r = crealf(values[i]);
-        if (r < -LimitR)
-            r = -LimitR;
-        else if (r > LimitR)
-            r = LimitR;
-        yofs = RXOFFS(r);
-        r = crealf(SmoothRX(i, f1 > (CFG_GetParam(CFG_PARAM_BAND_FMAX)) ? 1 : 0));
-        if (r < -LimitR)
-            r = -LimitR;
-        else if (r > LimitR)
-            r = LimitR;
-        yofs_sm = RXOFFS(r);
-        x = RXX0 + i;
-
-        if (yofs > WHEIGHT)
-            yofs = WHEIGHT; // DH1AKF 05.10.2020
-        if (yofs < 0)
-            yofs = 0;
-        if (yofs_sm > WHEIGHT)
-            yofs_sm = WHEIGHT;
-        if (yofs_sm < 0)
-            yofs_sm = 0;
-
-        if (i == 0)
+        const float v = ar.gmin + (float)n * ar.d;
+        const int yofs = AxisYRaw(&ar, v);
+        if (SelEqu == 0) // print only if we don't have equal scales
         {
-            LCD_SetPixel(LCD_MakePoint(x, WY(yofs)), RCurvColor);
-            LCD_SetPixel(LCD_MakePoint(x, WY(yofs_sm)), RCurvColor);
+            if (SelQu && fabsf(v) >= 1000.f) // 28 px right of the graph
+                snprintf(buf, sizeof buf, fabsf(v) >= 10000.f ? "%.0fk" : "%.1fk", (double)(v / 1000));
+            else
+                snprintf(buf, sizeof buf, "%.*f", ar.nfrac, (double)v);
+            if (SelQu)
+                FONT_Write(FONT_FRAN, rColor, BackGrColor, X0 + WWIDTH + 3, WY(yofs) - 7, buf); // right of the graph
+            else
+                FONT_Write(FONT_FRAN, rColor, BackGrColor, 27, WY(yofs) - 12, buf); // WK
         }
+        if (roundf(v) == 0)
+            LCD_HLine(LCD_MakePoint(rxx0, WY(AxisYRaw(&ar, 0.f))), WWIDTH, axisColor);
         else
+            LCD_HLine(LCD_MakePoint(rxx0, WY(yofs)), WWIDTH, axisColor);
+    }
+
+    // R graph (raw and smoothed)
+    {
+        int lastRaw = 0, lastSm = 0;
+        for (int i = 0; i <= drawEnd; i++)
         {
-            LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset)), LCD_MakePoint(x, WY(yofs)), RCurvColor);
-            LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset_sm)), LCD_MakePoint(x, WY(yofs_sm)), RCurvColor);
-            if (FatLines)
+            const int yRaw = AxisY(&ar, ClampF(crealf(values[i]), -LIMIT_R, LIMIT_R));
+            const int ySm = AxisY(&ar, ClampF(crealf(smoothVals[i]), -LIMIT_R, LIMIT_R));
+            const int x = rxx0 + i;
+            if (i > 0)
             {
-                LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset) + 1), LCD_MakePoint(x, WY(yofs) + 1), RCurvColor); // LCD_GREEN WK
-                LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset_sm) + 1), LCD_MakePoint(x, WY(yofs_sm) + 1), RCurvColor);
+                DrawSeg(x - 1, WY(lastRaw), x, WY(yRaw), rColor);
+                DrawSeg(x - 1, WY(lastSm), x, WY(ySm), rColor);
+                LCD_Line(LCD_MakePoint(x, WY(lastSm)), LCD_MakePoint(x + 1, WY(ySm)), rColor);
             }
-            LCD_Line(LCD_MakePoint(x, WY(lastoffset_sm)), LCD_MakePoint(x + 1, WY(yofs_sm)), RCurvColor);
+            lastRaw = yRaw;
+            lastSm = ySm;
         }
-        lastoffset = yofs;
-        lastoffset_sm = yofs_sm;
-    }
-    float range_i = nicenum(maxRXi - minRXi, 0);
-    d = nicenum(range_i / (nticks - 1), 1);
-    float graphmin_i = floorf(minRXi / d) * d;
-    float graphmax_i = ceilf(maxRXi / d) * d;
-    float grange_i = graphmax_i - graphmin_i;
-    float nfrac_i = MAX(-floorf(log10f(d)), 0); // # of fractional digits to show
-
-    if (nfrac_i > 4)
-        nfrac_i = 4;
-    sprintf(str, "%%.%df", (int)nfrac_i); // simplest axis labels
-
-    //Draw  labels
-    yofs = 0;
-    yofs_sm = 0;
-    // draw right scale:
-    for (labelValue = graphmin_i; labelValue < graphmax_i + (.5 * d); labelValue += d)
-    {
-        if (graphmax_i >= 10000)
-            sprintf(buf, "%.0f k", labelValue / 1000);
-        else
-            sprintf(buf, str, labelValue); //Get label string in buf
-
-        yofs = ((int)roundf(((labelValue - graphmin_i) * WHEIGHT) / grange_i) + 1);
-        if (yofs < WHEIGHT - 12)
-            FONT_Write(FONT_FRAN, LCD_RED, BackGrColor, 425, WY(yofs) - 12, buf); // WK
     }
 
-    //Now draw X graph
-    lastoffset = 0;
-    lastoffset_sm = 0;
-    for (i = 0; i <= WWIDTH; i++)
+    // right scale (X)
+    for (int n = 0, nn = AxisSteps(&ax); n <= nn; n++)
     {
-        float ix = cimagf(values[i]);
-        if (ix < -LimitX)
-            ix = -LimitX;
-        else if (ix > LimitX)
-            ix = LimitX;
-
-        yofs = ((int)roundf(((ix - graphmin_i) * WHEIGHT) / grange_i) + 1);
-
-        ix = cimagf(SmoothRX(i, f1 > (CFG_GetParam(CFG_PARAM_BAND_FMAX)) ? 1 : 0));
-        if (ix < -LimitX)
-            ix = -LimitX;
-        else if (ix > LimitX)
-            ix = LimitX;
-        yofs_sm = ((int)roundf(((ix - graphmin_i) * WHEIGHT) / grange_i) + 1);
-
-        if (yofs > (WHEIGHT))
-            yofs = WHEIGHT; // DH1AKF 05.10.2020
-        if (yofs < 0)
-            yofs = 0;
-        if (yofs_sm > (WHEIGHT))
-            yofs_sm = WHEIGHT; // DH1AKF 05.10.2020
-        if (yofs_sm < 0)
-            yofs_sm = 0;
-
-        x = RXX0 + i;
-        if (i == 0)
-        {
-            LCD_SetPixel(LCD_MakePoint(x, WY(yofs)), LCD_RED); //LCD_RGB(SM_INTENSITY, 0, 0
-            LCD_SetPixel(LCD_MakePoint(x, WY(yofs_sm)), LCD_RED);
-        }
+        const float v = ax.gmin + (float)n * ax.d;
+        if (ax.gmax >= 10000)
+            snprintf(buf, sizeof buf, "%.0f k", (double)(v / 1000));
         else
+            snprintf(buf, sizeof buf, "%.*f", ax.nfrac, (double)v);
+        const int yofs = AxisYRaw(&ax, v);
+        if (SelQu)
+            FONT_Write_RightAlign(FONT_FRAN, LCD_RED, BackGrColor, 0, WY(yofs) - 7, X0 - 3, buf); // left of the graph
+        else if (yofs < WHEIGHT - 12)
+            FONT_Write_RightAlign(FONT_FRAN, LCD_RED, BackGrColor, 400, WY(yofs) - 12, X0 + WWIDTH - 2, buf); // left of the M buttons
+    }
+
+    // X graph (raw and smoothed)
+    {
+        int lastRaw = 0, lastSm = 0;
+        for (int i = 0; i <= drawEnd; i++)
         {
-            LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset)), LCD_MakePoint(x, WY(yofs)), LCD_RED);
-            LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset_sm)), LCD_MakePoint(x, WY(yofs_sm)), LCD_RED);
-            if (FatLines)
+            const int yRaw = AxisY(&ax, ClampF(cimagf(values[i]), -limitX, limitX));
+            const int ySm = AxisY(&ax, ClampF(cimagf(smoothVals[i]), -limitX, limitX));
+            const int x = rxx0 + i;
+            if (i > 0)
             {
-                LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset) + 1), LCD_MakePoint(x, WY(yofs) + 1), LCD_RED); // WK
-                LCD_Line(LCD_MakePoint(x - 1, WY(lastoffset_sm) + 1), LCD_MakePoint(x, WY(yofs_sm) + 1), LCD_RED);
+                DrawSeg(x - 1, WY(lastRaw), x, WY(yRaw), LCD_RED);
+                DrawSeg(x - 1, WY(lastSm), x, WY(ySm), LCD_RED);
+                LCD_Line(LCD_MakePoint(x, WY(lastSm)), LCD_MakePoint(x + 1, WY(ySm)), LCD_RED);
             }
-            LCD_Line(LCD_MakePoint(x, WY(lastoffset_sm)), LCD_MakePoint(x + 1, WY(yofs_sm)), LCD_RED);
+            lastRaw = yRaw;
+            lastSm = ySm;
         }
-        lastoffset = yofs;
-        lastoffset_sm = yofs_sm;
     }
-    //if (grType != GRAPH_VSWR_RX)
-    //    DrawCursor();
 }
 
 static void DrawSmith(void)
 {
-    int i;
-    //  int32_t x1,y1;
+    char buf[96];
 
-    LCD_FillAll(BackGrColor);
-    FONT_Write(FONT_FRAN, LCD_BLACK, LCD_COLOR_LIGHTGREEN, 1, 0, modstr);
     if (0 == CFG_GetParam(CFG_PARAM_PAN_CENTER_F))
-        sprintf(buf, "Smith chart: %.2f MHz + %s, red pt. is end. Z0 = %d.", (float)f1 / 1000000, BSSTR[span], (int)CFG_GetParam(CFG_PARAM_R0));
+        snprintf(buf, sizeof buf, "Smith chart: %.2f MHz + %s, red pt. is end. Z0 = %d.", f1 / 1e6, BSSTR[span], (int)CFG_GetParam(CFG_PARAM_R0));
     else
-        sprintf(buf, "Smith chart: %.2f MHz +/- %s, red pt. is end. Z0 = %d.", (float)f1 / 1000000, BSSTR_HALF[span], (int)CFG_GetParam(CFG_PARAM_R0));
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, modstrw + 10, 0, buf);
+        snprintf(buf, sizeof buf, "Smith chart: %.2f MHz +/- %s, red pt. is end. Z0 = %d.", f1 / 1e6, BSSTR_HALF[span], (int)CFG_GetParam(CFG_PARAM_R0));
+    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 10, 0, buf);
 
-    SMITH_DrawGrid(cx0, cy0, smithradius, WGRIDCOLOR, BackGrColor, SMITH_R50 | SMITH_R25 | SMITH_R10 | SMITH_R100 | SMITH_R200 | SMITH_R500 | SMITH_J50 | SMITH_J100 | SMITH_J200 | SMITH_J25 | SMITH_J10 | SMITH_J500 | SMITH_SWR2 | SMITH_Y50);
+    SMITH_DrawGrid(cx0, cy0, smithradius, axisColor, BackGrColor, SMITH_R50 | SMITH_R25 | SMITH_R10 | SMITH_R100 | SMITH_R200 | SMITH_R500 | SMITH_J50 | SMITH_J100 | SMITH_J200 | SMITH_J25 | SMITH_J10 | SMITH_J500 | SMITH_SWR2 | SMITH_Y50);
 
-    float r0f = (float)CFG_GetParam(CFG_PARAM_R0);
+    const float r0f = (float)CFG_GetParam(CFG_PARAM_R0);
 
     SMITH_DrawLabels(TextColor, BackGrColor, SMITH_R10 | SMITH_R25 | SMITH_R50 | SMITH_R100 | SMITH_R200 | SMITH_R500 | SMITH_J10 | SMITH_J25 | SMITH_J50 | SMITH_J100 | SMITH_J200 | SMITH_J500);
 
-    //Draw measured data
+    // Draw measured data
     if (isMeasured)
     {
-        for (i = 0; i <= WWIDTH; i++)
+        for (int i = 0; i <= drawEnd; i++)
         {
             float complex g = OSL_GFromZ(values[i], r0f);
-            SMITH_DrawG(i, g, CurvColor);
+            SMITH_DrawG(i, g, CometCol(i, CurvColor));
         }
-        //Mark the end of sweep range with red cross
+        // Mark the end of sweep range with red cross
         SMITH_DrawGEndMark(LCD_RED);
     }
 }
 
-static void RedrawWindow()
+// Renders one complete frame on the hidden layer and shows it after vsync.
+// The whole layer is cleared first, so the result never depends on what the
+// layer contained before (stale texts of other graph types etc.).
+static void RedrawWindow(void)
 {
     isSaved = 0;
+    if(ColourSelection == 1) axisColor = WGRIDCOLOR_DAY;
+
+    LCD_BeginFrame(); // drawn in the hidden buffer, never shown half finished
+    LCD_FillAll(BackGrColor);
 
     if ((grType == GRAPH_VSWR) || (grType == GRAPH_VSWR_Z) || (grType == GRAPH_VSWR_RX))
     {
@@ -1787,7 +1486,7 @@ static void RedrawWindow()
     else if (grType == GRAPH_RX)
     {
         DrawGrid(GRAPH_RX);
-        DrawRX(0, 0); // 1
+        DrawRX(0, 0);
     }
     else if (grType == GRAPH_S11)
     {
@@ -1796,29 +1495,31 @@ static void RedrawWindow()
     }
     else
         DrawSmith();
-    DrawCursor();
-    cursorVisible = 1;
-    if ((isMeasured) && (grType != GRAPH_S11))
-    {
-        DrawCursorText();
-    }
-    else if ((isMeasured) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1) && (grType == GRAPH_S11))
-        DrawCursorTextWithS11();
+
+    ShowCursor();
+    if (isMeasured && (int)cursorPos <= drawEnd)
+        DrawCursorInfo();
     DrawFootText();
+
+    LCD_EndFrame(); // presented at the next vertical blank
 }
 
-static void save_snapshot(void)
+//==============================================================================
+//                         Snapshot / memories (SD card)
+//==============================================================================
+static void save_snapshot_files(void)
 {
     static const TCHAR *sndir = "/aa/snapshot";
     char path[64];
     char wbuf[256];
     char *fname = 0;
-    uint32_t i = 0;
     FRESULT fr = FR_OK;
 
     if (!isMeasured || isSaved)
         return;
 
+    // The picture gets the date in place of the footer buttons
+    LCD_FillRect(LCD_MakePoint(0, FB_Y - 1), LCD_MakePoint(479, 271), BackGrColor);
     Date_Time_Stamp();
 
     fname = SCREENSHOT_SelectFileName();
@@ -1827,937 +1528,109 @@ static void save_snapshot(void)
         return;
 
     SCREENSHOT_DeleteOldest();
+    int shot;
     if (CFG_GetParam(CFG_PARAM_SCREENSHOT_FORMAT))
-        SCREENSHOT_SavePNG(fname);
+        shot = SCREENSHOT_SavePNG(fname);
     else
-        SCREENSHOT_Save(fname);
+        shot = SCREENSHOT_Save(fname);
+    if (shot != 0)
+        return; // warning already shown, the SD card is not usable
 
-    //Now write measured data to S1P file
-    sprintf(path, "%s/%s.s1p", sndir, fname);
+    // Now write measured data to S1P file
+    snprintf(path, sizeof path, "%s/%s.s1p", sndir, fname);
     FIL fo = {0};
     UINT bw;
     fr = f_open(&fo, path, FA_CREATE_ALWAYS | FA_WRITE);
     if (FR_OK != fr)
-        CRASHF("Failed to open file %s", path);
-    if (CFG_S1P_TYPE_S_RI == CFG_GetParam(CFG_PARAM_S1P_TYPE))
     {
-        sprintf(wbuf, "! Touchstone file by EU1KY antenna analyzer\r\n"
-                      "# MHz S RI R 50\r\n"
-                      "! Format: Frequency S-real S-imaginary (normalized to 50 Ohm)\r\n");
+        WARNINGF("Data not saved", "Cannot create %s\n(error %d). Check the SD card.", path, (int)fr);
+        return;
     }
-    else if (CFG_S1P_TYPE_S_MA == CFG_GetParam(CFG_PARAM_S1P_TYPE))
+
+    const uint32_t s1pType = CFG_GetParam(CFG_PARAM_S1P_TYPE);
+    if (CFG_S1P_TYPE_S_RI == s1pType)
     {
-        sprintf(wbuf, "! Touchstone file by EU1KY antenna analyzer\r\n"
-                      "# MHz S MA R 50\r\n"
-                      "! Format: Frequency S-magnitude S-angle (normalized to 50 Ohm, angle in degrees)\r\n");
+        snprintf(wbuf, sizeof wbuf, "! Touchstone file by EU1KY antenna analyzer\r\n"
+                                    "# MHz S RI R 50\r\n"
+                                    "! Format: Frequency S-real S-imaginary (normalized to 50 Ohm)\r\n");
+    }
+    else if (CFG_S1P_TYPE_S_MA == s1pType)
+    {
+        snprintf(wbuf, sizeof wbuf, "! Touchstone file by EU1KY antenna analyzer\r\n"
+                                    "# MHz S MA R 50\r\n"
+                                    "! Format: Frequency S-magnitude S-angle (normalized to 50 Ohm, angle in degrees)\r\n");
     }
     else // CFG_S1P_TYPE_Z_RI
     {
-        sprintf(wbuf, "! Touchstone file by EU1KY antenna analyzer\r\n"
-                      "# MHz Z RI R 50\r\n"
-                      "! Format: Frequency Z-real Z-imaginary\r\n");
+        snprintf(wbuf, sizeof wbuf, "! Touchstone file by EU1KY antenna analyzer\r\n"
+                                    "# MHz Z RI R 50\r\n"
+                                    "! Format: Frequency Z-real Z-imaginary\r\n");
     }
     fr = f_write(&fo, wbuf, strlen(wbuf), &bw);
     if (FR_OK != fr)
         goto CRASH_WR;
 
-    uint32_t fstart;
-    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
-        fstart = f1;
-    else
-        fstart = f1 - 500 * BSVALUES[span];
+    const uint32_t fstart = FStart();
+    const uint32_t deltaF = DeltaF();
 
-    for (i = 0; i < WWIDTH; i++)
+    for (uint32_t i = 0; i <= WWIDTH; i++)
     {
         float complex g = OSL_GFromZ(values[i], 50.f);
-        float fmhz = ((float)fstart / 1000.f + (float)i * BSVALUES[span] / WWIDTH) / 1000.0f;
-        if (CFG_S1P_TYPE_S_RI == CFG_GetParam(CFG_PARAM_S1P_TYPE))
+        double fmhz = ((double)fstart + (double)i * deltaF) / 1e6;
+        if (CFG_S1P_TYPE_S_RI == s1pType)
         {
-            sprintf(wbuf, "%.6f %.6f %.6f\r\n", fmhz, crealf(g), cimagf(g));
+            snprintf(wbuf, sizeof wbuf, "%.6f %.6f %.6f\r\n", fmhz, crealf(g), cimagf(g));
         }
-        else if (CFG_S1P_TYPE_S_MA == CFG_GetParam(CFG_PARAM_S1P_TYPE))
+        else if (CFG_S1P_TYPE_S_MA == s1pType)
         {
-            g = OSL_GtoMA(g); //Convert G to magnitude and angle in degrees
-            sprintf(wbuf, "%.6f %.6f %.6f\r\n", fmhz, crealf(g), cimagf(g));
+            g = OSL_GtoMA(g); // Convert G to magnitude and angle in degrees
+            snprintf(wbuf, sizeof wbuf, "%.6f %.6f %.6f\r\n", fmhz, crealf(g), cimagf(g));
         }
         else // CFG_S1P_TYPE_Z_RI
         {
-            sprintf(wbuf, "%.6f %.6f %.6f\r\n", fmhz, crealf(values[i]) / 50.f, cimagf(values[i]) / 50.f);
+            snprintf(wbuf, sizeof wbuf, "%.6f %.6f %.6f\r\n", fmhz, crealf(values[i]) / 50.f, cimagf(values[i]) / 50.f);
         }
         fr = f_write(&fo, wbuf, strlen(wbuf), &bw);
         if (FR_OK != fr)
             goto CRASH_WR;
     }
-    f_close(&fo);
-
-    //Stored RawData for RXP Converter by KD8CEC
-    //250 : Finxed FilePaht
-    //sprintf(path, "%s/%s.yhw", sndir, fname);
-    //StoreRXP(250, values, path);
+    fr = f_close(&fo);
+    if (FR_OK != fr)
+        goto CRASH_WR;
 
     isSaved = 1;
-    //    BSP_LCD_SelectLayer(0);
-    //    DrawSavedText();
-    //    BSP_LCD_SelectLayer(1);
-    DrawSavedText();
     return;
 CRASH_WR:
-    CRASHF("Failed to write to file %s", path);
+    f_close(&fo);
+    WARNINGF("Data not saved", "Writing %s failed\n(error %d). Check the SD card.", path, (int)fr);
 }
 
-uint32_t GetFrequency(uint32_t f0)
-{
-    // fo in kHz
-    uint32_t fkhz = f0;
-
-    (void)PanFreqWindow(&fkhz, &span); //fkhz is only changed when the user confirms
-    return fkhz;
-}
-
-uint32_t fxs = 3500000ul; //Scan range start frequency, in Hz
-uint32_t fxkHzs;          //Scan range start frequency, in kHz
-BANDSPAN *pBss;
-
-void SWR_SetFrequency(void)
-{
-    //    while(TOUCH_IsPressed()); WK
-    fxs = CFG_GetParam(CFG_PARAM_MEAS_F);
-
-    fxkHzs = fxs / 1000;
-    span = BS300;
-
-    if (PanFreqWindow(&fxkHzs, (BANDSPAN *)&span))
-    {
-        //Span or frequency has been changed
-        CFG_SetParam(CFG_PARAM_MEAS_F, fxkHzs * 1000);
-
-        f1 = fxkHzs * 1000;
-        // span=(BANDSPAN)pBss;
-    }
-    CFG_Flush();
-    //  redrawWindow = 1;
-    Sleep(200);
-    ShowFr(1);
-}
-
-//================================================================================================
-//BEGIN OF Multi SWR
-//------------------------------------------------------------------------------------------------
-#define BACK_COLOR LCD_RGB(10, 52, 74)
-#define HIGHLIGHT_TEXT LCD_RGB(255, 127, 39)
-#define MULTISWR_LINEHEIGHT 41
-
-#include "bitmaps/bitmaps.h"
-
-#define msMenus_Length 5
-#define MENU_EXIT 0
-#define MENU_SNAP 1
-#define MENU_ANT0 2
-#define MENU_PDOWN 3 //Probe Select Down
-#define MENU_PUP 4   //Probe Select Up
-
-const int msMenus[msMenus_Length][4] =
-    {
-#define RIGHT_MENU_TOP 90
-        //BOTTOM MENU
-        {1, 237, 0 + 80, 280},      //Exit
-        {80, 237, 80 + 100, 280},   //L / C
-        {180, 237, 180 + 100, 280}, //Screen Shot
-        {280, 237, 280 + 100, 280}, //Prior Probe
-        {380, 237, 380 + 100, 280}, //Next Probe
-
-};
-
-#define XX0 230
-#define YY0 42
-
-int TouchTest()
-{
-    if (TOUCH_Poll(&pt))
-    {
-        //Check Bottom Menu
-        if (pt.y > 237)
-        {
-            return 99;
-        }
-
-        if (pt.x < (XX0 - 8))
-        {
-            // select the pressed field:
-            Beep(1);
-            if (pt.y < YY0 + MULTISWR_LINEHEIGHT * 1)
-                return 0;
-            if (pt.y < YY0 + MULTISWR_LINEHEIGHT * 2)
-                return 1;
-            if (pt.y < YY0 + MULTISWR_LINEHEIGHT * 3)
-                return 2;
-            if (pt.y < YY0 + MULTISWR_LINEHEIGHT * 4)
-                return 3;
-            if (pt.y < YY0 + MULTISWR_LINEHEIGHT * 5)
-                return 4;
-        }
-    }
-    return -1;
-}
-
-//Scan R-50 / X in +/- 200 kHz range around measurement frequency with 10 kHz step, to draw a small graph besides the measurement
-static int8_t lastR; // WK
-static int8_t lastX;
-static int rMax;
-static int xMax;
-static bool reverse1;
-static float complex z200[21] = {0};
-
-int Scan200(uint8_t line, int index1)
-{
-    int touch;
-    int32_t r;
-    int32_t x;
-    int8_t idx;
-    int fq; // frequency in Hz
-    if (multi_fr[line] == 0)
-        return -1; // nothing to do
-    char tmpBuff[20];
-
-    uint32_t lineOffset = MULTISWR_LINEHEIGHT * line;
-
-    if (index1 == 0)
-    {
-        rMax = 0;
-        xMax = 0;
-
-        for (idx = 0; idx < 21; idx++)
-        {
-            fq = (int)multi_fr[line] * 1000 + (idx - 10) * multi_bw[line] * 50;
-            touch = TouchTest();
-            if (touch != -1)
-                return touch;
-
-            if (fq > 0)
-            {
-                GEN_SetMeasurementFreq(fq);
-                Sleep(2);
-                DSP_Measure(fq, 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
-                z200[idx] = DSP_MeasuredZ();
-                r = (int32_t)crealf(z200[idx]);
-                if (r < 0)
-                    r = -r;
-                if (rMax < r)
-                    rMax = r;
-                x = (int32_t)cimagf(z200[idx]);
-                if (x < 0)
-                    x = -x;
-                if (x > 1000)
-                    x = 1000;
-                if (xMax < x)
-                    xMax = x;
-            }
-        }
-        if (rMax < 100)
-            rMax = 100;
-        if (xMax < 100)
-            xMax = 100;
-        r = (int32_t)((crealf(z200[0]) - 50.0) * 20.0 / rMax);
-        //if(r<0) r=-r;
-        //if(r>40) r=40;
-        if (r > 16)
-            r = 16;
-        if (r < -16)
-            r = -16;
-
-        lastR = r;
-        x = (int32_t)((cimagf(z200[0])) * 16.0 / xMax);
-        if (x > 16)
-            x = 16;
-        if (x < -16)
-            x = -16;
-        lastX = x;
-        r = (int32_t)(crealf(z200[10]));
-        if (r > 999)
-            r = 999;
-        x = (int32_t)(cimagf(z200[10]));
-        if (x > 999)
-            x = 999;
-        if (x < -999)
-            x = -999;
-
-        //LCD_FillRect((LCDPoint){XX0+137, YY0 + lineOffset}, (LCDPoint){XX0+210, YY0 + 29 + lineOffset}, BackGrColor);
-
-        /*
-        FONT_Print(FONT_FRAN, HIGHLIGHT_TEXT, BackGrColor, XX0+138, 35 + lineOffset, " %u Ohm", r);// r
-        FONT_Print(FONT_FRAN, Color1, BackGrColor, XX0+138, 55 + lineOffset, "%d *j Ohm", x);// x
-        */
-        LCD_FillRect((LCDPoint){XX0 + 137, YY0 + lineOffset}, (LCDPoint){479, YY0 + 29 + lineOffset}, BackGrColor);
-
-        sprintf(tmpBuff, "%d Ohm", (int)r);
-        FONT_Write_RightAlign(FONT_FRAN, HIGHLIGHT_TEXT, BackGrColor, 375, 35 + lineOffset, 450, tmpBuff);
-
-        sprintf(tmpBuff, "%d *j Ohm", (int)x);
-        FONT_Write_RightAlign(FONT_FRAN, Color1, BackGrColor, 375, 52 + lineOffset, 450, tmpBuff);
-        //FONT_Write(FONT_FRAN, Color1, BackGrColor, 375, 52 + lineOffset, tmpBuff);
-
-        LCD_FillRect((LCDPoint){XX0 - 5, YY0 - 10 + lineOffset}, (LCDPoint){XX0 + 135, YY0 + 29 + lineOffset}, BackGrColor);
-        //        BSP_LCD_SelectLayer(BSP_LCD_GetActiveLayer());
-        LCD_Line(LCD_MakePoint(XX0 - 5, YY0 + 10 + lineOffset), LCD_MakePoint(XX0 + 135, YY0 + 10 + lineOffset), TextColor);
-        LCD_Rectangle(LCD_MakePoint(XX0 - 5, YY0 - 9 + lineOffset), LCD_MakePoint(XX0 + 135, YY0 + 29 + lineOffset), TextColor);
-        LCD_Line(LCD_MakePoint(XX0 + 70, YY0 + 10 + lineOffset), LCD_MakePoint(XX0 + 70, YY0 + 29 + lineOffset), TextColor);
-    }
-    else
-    {
-        touch = TouchTest();
-        if (touch != -1)
-            return touch;
-        r = (int)((crealf(z200[index1]) - 50.0) * 20.0 / rMax); // -50.0
-        //if(r<0) r=-r;
-        //if(r > 40) r=40;
-        //if(r > 30) r=30;
-        if (r > 16)
-            r = 16;
-        if (r < -16)
-            r = -16;
-
-        x = (int)((cimagf(z200[index1])) * 16.0 / xMax);
-        if (x > 16)
-            x = 16;
-        if (x < -16)
-            x = -16;
-
-        if (index1 != 0)
-        {
-            if (reverse1)
-            {
-                LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastR), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - r), HIGHLIGHT_TEXT);
-                LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastR - 1), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - r - 1), HIGHLIGHT_TEXT);
-                LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastR + 1), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - r + 1), HIGHLIGHT_TEXT);
-            }
-
-            LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastX), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - x), Color1);
-            LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastX - 1), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - x - 1), Color1);
-            LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastX + 1), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - x + 1), Color1);
-
-            if (!reverse1)
-            {
-                LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastR), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - r), HIGHLIGHT_TEXT);
-                LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastR - 1), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - r - 1), HIGHLIGHT_TEXT);
-                LCD_Line(LCD_MakePoint(XX0 + index1 * 6, YY0 + 10 + lineOffset - lastR + 1), LCD_MakePoint(XX0 + index1 * 6 + 5, YY0 + 10 + lineOffset - r + 1), HIGHLIGHT_TEXT);
-            }
-            lastR = r;
-            lastX = x;
-        }
-    }
-    return -1;
-}
-
-char str[6];
-int i;
-
-uint32_t freqx; // kHz
-
-int ShowFreq(int indx)
-{
-    uint32_t dp;
-    uint32_t mhz;
-    uint32_t bw1;
-    char tmpBuff[20];
-
-    if (indx > 4)
-        return -1;
-
-    uint32_t lineOffset = MULTISWR_LINEHEIGHT * indx;
-    freqx = multi_fr[indx];
-    bw1 = multi_bw[indx];
-
-    dp = (freqx % 1000);
-    mhz = freqx / 1000;
-
-    LCD_FillRect((LCDPoint){2, YY0 - 9 + lineOffset}, (LCDPoint){XX0 - 6, YY0 + 30 + lineOffset}, BackGrColor);
-    LCD_Rectangle((LCDPoint){2, YY0 - 9 + lineOffset}, (LCDPoint){XX0 - 8, YY0 + 30 + lineOffset}, LCD_BLACK);
-
-    if (freqx == 0)
-    {
-        LCD_FillRect((LCDPoint){2, YY0 - 9 + lineOffset}, (LCDPoint){479, YY0 + 30 + lineOffset}, BackGrColor);
-        LCD_Rectangle((LCDPoint){2, YY0 - 9 + lineOffset}, (LCDPoint){XX0 - 8, YY0 + 29 + lineOffset}, TextColor);
-        return -1;
-    }
-
-    //LCD_FillRect((LCDPoint){2, YY0+10 + lineOffset}, (LCDPoint){XX0-20, YY0 + 15 + lineOffset}, BackGrColor);// clear bandwidth
-
-    sprintf(tmpBuff, "%u.%03u", (unsigned int)mhz, (unsigned int)dp);
-    FONT_Write_RightAlign(FONT_FRANBIG, TextColor, BackGrColor, 4, YY0 - 10 + lineOffset, 135, " ");
-    FONT_Write_RightAlign(FONT_FRANBIG, TextColor, BackGrColor, 4, YY0 - 10 + lineOffset, 135, tmpBuff);
-
-    sprintf(tmpBuff, "+-%u KHz", (unsigned int)bw1 / 2);
-    //FONT_Print(FONT_FRAN, LCD_RGB(77, 77, 77), 0, 50, YY0 + 15 + lineOffset, "+-%u k", bw1/2);// bandwidth
-    FONT_Write_RightAlign(FONT_FRAN, LCD_RGB(77, 77, 77), 0, 4, YY0 + 15 + lineOffset, 135, tmpBuff);
-
-    return indx;
-}
-
-void ShowResult(int indx)
-{
-    float VSWR;
-    float complex z0;
-
-    if (ShowFreq(indx) == -1)
-        return; // nothing to do
-    GEN_SetMeasurementFreq(multi_fr[indx] * 1000);
-    Sleep(10);
-    DSP_Measure(freqx * 1000, 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
-    z0 = DSP_MeasuredZ();
-    VSWR = DSP_CalcVSWR(z0);
-    if (VSWR > 99.0)
-        sprintf(str, "%.0f", VSWR);
-    else
-        sprintf(str, "%.1f", VSWR);
-
-    FONT_Write_RightAlign(FONT_FRANBIG, TextColor, BackGrColor, 145, YY0 - 10 + indx * MULTISWR_LINEHEIGHT, 210, str);
-}
-
-void SetFreAndBandByAntennaIndex(uint32_t antIndex)
-{
-    //Display Antenna Index
-    char tmpBuff[50];
-    sprintf(tmpBuff, "ANT:%d", (int)antIndex + 1);
-    LCD_FillRect((LCDPoint){
-                     380, 0},
-                 (LCDPoint){478, 29}, BACK_COLOR);
-    FONT_Write(FONT_FRANBIG, TextColor, 0, 380, 0, tmpBuff);
-
-    if (antIndex == 0)
-    {
-        multi_fr[0] = CFG_GetParam(CFG_PARAM_MULTI_F1); //  in kHz
-        multi_fr[1] = CFG_GetParam(CFG_PARAM_MULTI_F2);
-        multi_fr[2] = CFG_GetParam(CFG_PARAM_MULTI_F3); //  in kHz
-        multi_fr[3] = CFG_GetParam(CFG_PARAM_MULTI_F4); //  in kHz
-        multi_fr[4] = CFG_GetParam(CFG_PARAM_MULTI_F5); //  in kHz
-        multi_bwNo[0] = CFG_GetParam(CFG_PARAM_MULTI_BW1);
-        multi_bwNo[1] = CFG_GetParam(CFG_PARAM_MULTI_BW2);
-        multi_bwNo[2] = CFG_GetParam(CFG_PARAM_MULTI_BW3);
-        multi_bwNo[3] = CFG_GetParam(CFG_PARAM_MULTI_BW4);
-        multi_bwNo[4] = CFG_GetParam(CFG_PARAM_MULTI_BW5);
-    }
-    else
-    {
-        antIndex--; //for decrease offset
-        multi_fr[0] = CFG_GetParam(CFG_PARAM_MULTI_2F1 + antIndex * 10);
-        multi_fr[1] = CFG_GetParam(CFG_PARAM_MULTI_2F2 + antIndex * 10);
-        multi_fr[2] = CFG_GetParam(CFG_PARAM_MULTI_2F3 + antIndex * 10);
-        multi_fr[3] = CFG_GetParam(CFG_PARAM_MULTI_2F4 + antIndex * 10);
-        multi_fr[4] = CFG_GetParam(CFG_PARAM_MULTI_2F5 + antIndex * 10);
-        multi_bwNo[0] = CFG_GetParam(CFG_PARAM_MULTI_2BW1 + antIndex * 10);
-        multi_bwNo[1] = CFG_GetParam(CFG_PARAM_MULTI_2BW2 + antIndex * 10);
-        multi_bwNo[2] = CFG_GetParam(CFG_PARAM_MULTI_2BW3 + antIndex * 10);
-        multi_bwNo[3] = CFG_GetParam(CFG_PARAM_MULTI_2BW4 + antIndex * 10);
-        multi_bwNo[4] = CFG_GetParam(CFG_PARAM_MULTI_2BW5 + antIndex * 10);
-    }
-
-    if (multi_bwNo[0] >= 5)
-        multi_bw[0] = BSVALUES[multi_bwNo[0]]; //  in kHz
-    else
-        multi_bw[0] = 0;
-    if (multi_bwNo[1] >= 5)
-        multi_bw[1] = BSVALUES[multi_bwNo[1]]; //  in kHz
-    else
-        multi_bw[1] = 0;
-    if (multi_bwNo[2] >= 5)
-        multi_bw[2] = BSVALUES[multi_bwNo[2]]; //  in kHz
-    else
-        multi_bw[2] = 0;
-    if (multi_bwNo[3] >= 5)
-        multi_bw[3] = BSVALUES[multi_bwNo[3]]; //  in kHz
-    else
-        multi_bw[3] = 0;
-    if (multi_bwNo[4] >= 5)
-        multi_bw[4] = BSVALUES[multi_bwNo[4]]; //  in kHz
-    else
-        multi_bw[4] = 0;
-}
-
-void DrawMultiSWRMenus()
-{
-    //Bottom Menu
-    LCD_DrawBitmap(LCD_MakePoint(msMenus[MENU_EXIT][BUTTON_LEFT], msMenus[MENU_EXIT][BUTTON_TOP]), imgbtn_home2, imgbtn_home2_size);
-    LCD_DrawBitmap(LCD_MakePoint(msMenus[MENU_SNAP][BUTTON_LEFT], msMenus[MENU_SNAP][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(msMenus[MENU_ANT0][BUTTON_LEFT], msMenus[MENU_ANT0][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(msMenus[MENU_PDOWN][BUTTON_LEFT], msMenus[MENU_PDOWN][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(msMenus[MENU_PUP][BUTTON_LEFT], msMenus[MENU_PUP][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-
-    //Draw Text on Empty Button
-    FONT_Write(FONT_FRAN, TextColor, 0, msMenus[MENU_SNAP][BUTTON_LEFT] + 10, msMenus[MENU_SNAP][BUTTON_TOP] + 10, "Screen Snapshot");
-    FONT_Write(FONT_FRAN, TextColor, 0, msMenus[MENU_ANT0][BUTTON_LEFT] + 10, msMenus[MENU_ANT0][BUTTON_TOP] + 10, "Antenna 1");
-    FONT_Write(FONT_FRAN, TextColor, 0, msMenus[MENU_PDOWN][BUTTON_LEFT] + 10, msMenus[MENU_PDOWN][BUTTON_TOP] + 10, "Antenna Prior");
-    FONT_Write(FONT_FRAN, TextColor, 0, msMenus[MENU_PUP][BUTTON_LEFT] + 10, msMenus[MENU_PUP][BUTTON_TOP] + 10, "Antenna Next");
-}
-
-static void save_MultiSwrSnapShot(void)
-{
-    char *fname = 0;
-    Date_Time_Stamp();
-
-    fname = SCREENSHOT_SelectFileName();
-
-    if (strlen(fname) == 0)
-        return;
-
-    SCREENSHOT_DeleteOldest();
-    if (CFG_GetParam(CFG_PARAM_SCREENSHOT_FORMAT))
-        SCREENSHOT_SavePNG(fname);
-    else
-        SCREENSHOT_Save(fname);
-
-    Sleep(500);
-    DrawMultiSWRMenus();
-}
-
-void MultiSWR_Proc(void)
-{ // WK ******************************************************************************
-    //int redrawRequired = 0;
-    int touch;
-    int fx; // in kHz
-    //uint32_t activeLayer;
-    int i, j;
-
-    while (TOUCH_IsPressed())
-        ;
-    SetColours();
-    reverse1 = true;
-
-    LCD_FillAll(BackGrColor);
-    LCD_FillRect((LCDPoint){0, 0}, (LCDPoint){478, 29}, BACK_COLOR);
-
-    FONT_Write(FONT_FRANBIG, TextColor, 0, 85, 0, "MHz    SWR");
-    FONT_Write(FONT_FRANBIG, HIGHLIGHT_TEXT, 0, 270, 0, "R");
-    FONT_Write(FONT_FRANBIG, TextColor, 0, 285, 0, "/");
-    FONT_Write(FONT_FRANBIG, Color1, 0, 297, 0, "X");
-
-    SetFreAndBandByAntennaIndex(CFG_GetParam(CFG_PARAM_MULTI_ANT));
-    DrawMultiSWRMenus();
-
-    for (j = 0; j <= 4; j++)
-    {
-        ShowFreq(j); // show stored frequencies and bandwidths
-    }
-    Sleep(500);
-
-    for (;;)
-    {
-        for (j = 0; j < 5; j++)
-        {
-            if (j == 0)
-                reverse1 = !reverse1;
-            ShowResult(j);
-
-            for (i = 0; i < 21; i++)
-            {
-                touch = TouchTest(); //if all fr[i]==0
-                if (touch == -1)
-                    touch = Scan200(j, i); // no touch
-
-                //Check Bottom Menu
-                //Check Bottom Menus
-                if (TOUCH_Poll(&pt))
-                {
-                    int touchIndex = GetTouchIndex(pt, msMenus, msMenus_Length);
-                    //int fChanged = 0;
-
-                    //Play Beep
-                    if (touchIndex != -1)
-                    {
-                        TRACK_Beep(1);
-                        while (TOUCH_IsPressed())
-                            ;
-                    }
-                    LCD_FillRect((LCDPoint){0, 36}, (LCDPoint){478, 230}, BackGrColor);
-                    if (touchIndex == MENU_EXIT) //EXIT
-                    {
-                        //LCD_FillAll(BackGrColor);
-                        Sleep(100);
-                        CFG_Flush();
-                        return;
-                    }
-                    else if (touchIndex == MENU_SNAP)
-                    {
-                        save_MultiSwrSnapShot();
-                    }
-                    else if (touchIndex == MENU_ANT0)
-                    {
-                        uint32_t tmpIndex = 0;
-                        CFG_SetParam(CFG_PARAM_MULTI_ANT, tmpIndex);
-                        CFG_Flush();
-                        SetFreAndBandByAntennaIndex(CFG_GetParam(CFG_PARAM_MULTI_ANT));
-                    }
-                    else if (touchIndex == MENU_PDOWN) //Antenna Down
-                    {
-                        uint32_t tmpIndex = CFG_GetParam(CFG_PARAM_MULTI_ANT);
-                        if (tmpIndex == 0)
-                            tmpIndex = 4;
-                        else
-                            tmpIndex--;
-
-                        CFG_SetParam(CFG_PARAM_MULTI_ANT, tmpIndex);
-                        CFG_Flush();
-                        SetFreAndBandByAntennaIndex(CFG_GetParam(CFG_PARAM_MULTI_ANT));
-                    }
-                    else if (touchIndex == MENU_PUP) //Antenna Up
-                    {
-                        uint32_t tmpIndex = CFG_GetParam(CFG_PARAM_MULTI_ANT);
-                        if (tmpIndex == 4)
-                            tmpIndex = 0;
-                        else
-                            tmpIndex++;
-
-                        CFG_SetParam(CFG_PARAM_MULTI_ANT, tmpIndex);
-                        CFG_Flush();
-                        SetFreAndBandByAntennaIndex(CFG_GetParam(CFG_PARAM_MULTI_ANT));
-                    }
-                } //end of Touch Poll
-
-                if (touch >= 0 && touch < 10)
-                { // new manual frequency input (touch = line 1..5
-                    //fx=GetFrequency(multi_fr[touch]);// manual frequency input
-                    span = 6;
-                    fx = GetFrequency(14000); // manual frequency input
-                    multi_fr[touch] = fx;
-                    multi_bwNo[touch] = span;
-                    multi_bw[touch] = BSVALUES[span];
-
-                    uint32_t antIndex = CFG_GetParam(CFG_PARAM_MULTI_ANT);
-                    switch (touch)
-                    {
-                    case 0:
-                        //because of different start offset CFG_PARAM_MULTI_F1 with CFG_PARAM_MULTI_2F1
-                        if (antIndex == 0)
-                        {
-                            CFG_SetParam(CFG_PARAM_MULTI_F1, fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_BW1, span);
-                        }
-                        else
-                        {
-                            antIndex--; //for decrease offset
-                            CFG_SetParam(CFG_PARAM_MULTI_2F1 + (10 * antIndex), fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_2BW1 + (10 * antIndex), span);
-                        }
-
-                        break;
-                    case 1:
-                        if (antIndex == 0)
-                        {
-                            CFG_SetParam(CFG_PARAM_MULTI_F2, fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_BW2, span);
-                        }
-                        else
-                        {
-                            antIndex--; //for decrease offset
-                            CFG_SetParam(CFG_PARAM_MULTI_2F2 + (10 * antIndex), fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_2BW2 + (10 * antIndex), span);
-                        }
-                        break;
-                    case 2:
-                        if (antIndex == 0)
-                        {
-                            CFG_SetParam(CFG_PARAM_MULTI_F3, fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_BW3, span);
-                        }
-                        else
-                        {
-                            antIndex--; //for decrease offset
-                            CFG_SetParam(CFG_PARAM_MULTI_2F3 + (10 * antIndex), fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_2BW3 + (10 * antIndex), span);
-                        }
-                        break;
-
-                    case 3:
-                        if (antIndex == 0)
-                        {
-                            CFG_SetParam(CFG_PARAM_MULTI_F4, fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_BW4, span);
-                        }
-                        else
-                        {
-                            antIndex--; //for decrease offset
-                            CFG_SetParam(CFG_PARAM_MULTI_2F4 + (10 * antIndex), fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_2BW4 + (10 * antIndex), span);
-                        }
-                        break;
-                    case 4:
-                        if (antIndex == 0)
-                        {
-                            CFG_SetParam(CFG_PARAM_MULTI_F5, fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_BW5, span);
-                        }
-                        else
-                        {
-                            antIndex--; //for decrease offset
-                            CFG_SetParam(CFG_PARAM_MULTI_2F5 + (10 * antIndex), fx);
-                            CFG_SetParam(CFG_PARAM_MULTI_2BW5 + (10 * antIndex), span);
-                        }
-                        break;
-                    }
-
-                    ShowFreq(touch); // show new frequency and bandwidth
-                    if (j < 0)
-                        j = 0;
-                    break;
-                }
-            }
-        }
-    }
-}
-//================================================================================================
-//END OF Multi SWR
-//------------------------------------------------------------------------------------------------
-
-void DrawLoadStoreStatus(void);
-
-void DrawFootText(void)
-{
-    TEXTBOX_DrawContext(&SWR1);
-    LCD_Rectangle(LCD_MakePoint(1, 93),
-                  LCD_MakePoint(27, 128), M_FGCOLOR);
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 9, 101, "<");
-    LCD_Rectangle(LCD_MakePoint(1, 132),
-                  LCD_MakePoint(27, 167), M_FGCOLOR);
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 9, 140, ">");
-
-    if (Switch == 0)
-    {
-        TEXTBOX_SetText(&SWR1, 1, "Menu2");
-        TEXTBOX_SetText(&SWR1, 5, "Auto (fast)");
-        TEXTBOX_SetText(&SWR1, 6, "Scan");
-
-        //DrawLoadStoreStatus();
-    }
-    else
-    {
-
-        TEXTBOX_SetText(&SWR1, 1, "Menu1");
-        if (loglog == 1)
-        {
-            TEXTBOX_SetText(&SWR1, 5, "LogLog");
-        }
-        else
-        {
-            TEXTBOX_SetText(&SWR1, 5, "Log");
-        }
-        TEXTBOX_SetText(&SWR1, 6, "Frequency");
-    }
-    DrawLoadStoreStatus();
-    if (autofast == 1)
-    {
-        LCD_Rectangle(LCD_MakePoint(328, 248), LCD_MakePoint(408, 270), 0xffff0000); //  Red
-    }
-    else
-    {
-        LCD_Rectangle(LCD_MakePoint(328, 248), LCD_MakePoint(408, 270), M_FGCOLOR);
-    }
-}
-
-void ZoomMinus(void)
-{
-    if (span > 0)
-    {
-        span--;
-        ScanRXFast();
-        redrawRequired = 1;
-    }
-}
-void ZoomPlus(void)
-{
-    if (span < BS1000M) // DL8MBY
-    {
-        span++;
-        ScanRXFast();
-        redrawRequired = 1;
-    }
-}
-
-void SWR_Exit0(void) //                     Button 0
-{
-    rqExitSWR = true; // exit program
-}
-
-void Switch_Menu(void) // Button 1
-{
-    if (Switch == 0) // switch to menu 2
-    {
-        Switch = 1;
-        TEXTBOX_SetText(&SWR1, 1, "Menu1");
-    }
-    else
-    {
-        Switch = 0;
-        TEXTBOX_SetText(&SWR1, 1, "Menu2");
-    }
-    Saving = 0;
-    redrawRequired = 1;
-}
-
-void Store(void) //             Button 2
-{
-    autofast = 0;
-
-    if (Switch == 0)
-    {
-        if (memMode == MEMMODE_LOAD)
-        {
-            //Change to Store Mode
-            if (isMeasured == 1)
-            {
-                Saving = 1;
-                isStored = 1;
-                memMode = MEMMODE_STORE;
-            }
-        }
-        else
-        {
-            //Change to Load Mode
-            memMode = MEMMODE_LOAD;
-        }
-    }
-    DrawLoadStoreStatus();
-    redrawRequired = 1;
-}
-
-void DiagType(void) //                      Button3 (central)
-{
-    autofast = 0;
-
-    // toggle Diagram Type
-    if (grType == GRAPH_VSWR)
-        grType = GRAPH_VSWR_Z;
-    else if (grType == GRAPH_VSWR_Z)
-        grType = GRAPH_VSWR_RX;
-    else if (grType == GRAPH_VSWR_RX)
-        grType = GRAPH_RX;
-    else if ((grType == GRAPH_RX) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1))
-        grType = GRAPH_S11;
-    else if ((grType == GRAPH_RX) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 0))
-        grType = GRAPH_SMITH;
-    else if (grType == GRAPH_S11)
-        grType = GRAPH_SMITH;
-    else
-        grType = GRAPH_VSWR;
-
-    /*
-
-    // toggle Diagram Type
-    if (grType == GRAPH_VSWR)
-        grType = GRAPH_VSWR_Z;
-    else if (grType == GRAPH_VSWR_Z)
-        grType = GRAPH_VSWR_RX;
-    else if (grType == GRAPH_VSWR_RX)
-        grType = GRAPH_RX;
-    else if ((grType == GRAPH_RX) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1))
-        grType = GRAPH_S11;
-    else if ((grType == GRAPH_RX) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 0))
-        grType = GRAPH_SMITH;
-    else if (grType == GRAPH_S11)
-        grType = GRAPH_Smooth;// **********test ***********
-    else if(grType == GRAPH_Smooth)
-        grType = GRAPH_SMITH;
-    else
-        grType = GRAPH_VSWR;*/
-
-    redrawRequired = 1;
-    LCD_FillAll(BackGrColor);
-    activeLayerX = !BSP_LCD_GetActiveLayer();
-    BSP_LCD_SelectLayer(activeLayerX);
-    LCD_FillAll(BackGrColor);
-}
-
-void Save_Snap(void) // Save Snapshot         Button4
-{
-    autofast = 0;
-    save_snapshot();
-}
-
-void Auto_Fast(void) // Auto(fast)            Button5
-{
-    if (Switch == 0)
-    {
-        if (autofast == 0)
-        {
-            autofast = 1;
-            holdScale = 0;
-            redrawRequired = 1;
-        }
-        else
-        {
-            autofast = 0;
-        }
-    }
-    else if (Switch == 1)
-    {
-        if (loglog == 0)
-            loglog = 1;
-        else
-            loglog = 0;
-        CFG_SetParam(CFG_PARAM_LOGLOG, loglog);
-        CFG_Flush();
-        redrawRequired = 1;
-    }
-    DrawFootText();
-}
-
-//Use by Frequency Sweep Measurement
-void Frequency(void)
-{
-    FreqkHz = f1 / 1000;
-    if (PanFreqWindow(&FreqkHz, &span))
-    {
-        //Span or frequency has been changed
-        f1 = 1000 * FreqkHz;
-        isMeasured = 0;
-    }
-    redrawRequired = 1;
-}
-
-void Scan(void) // Scan  or  Frequency        Button6
-{
-
-    if ((Switch == 0))
-    {
-        if (0 == autofast)
-        {
-            //LCD_ShowActiveLayerOnly();
-            FONT_Write(FONT_FRANBIG, LCD_RED, BackGrColor, 180, 100, "  Scanning...  ");
-            ScanRX(0);
-        }
-        else
-        {
-            autofast = 0;
-        }
-
-        redrawRequired = 1;
-    }
-    else
-    {
-        Frequency();
-    }
-}
-
-//Save Measure data to uSD Card by KD8CEC
+// Save measured data to SD card by KD8CEC
 static void StoreRXP(uint8_t memoryIndex, float complex *loadMemSpace)
 {
     FRESULT res;
     FIL fp;
     TCHAR path[64];
-    uint32_t tmpHeader[100] = {0}; //TempHeader
+    uint32_t tmpHeader[RX_FILE_HEADER_LEN] = {0};
 
-    sprintf(path, "%s/rx%03d.yhw", g_aa_dir, memoryIndex);
+    snprintf(path, sizeof path, "%s/rx%03d.yhw", g_aa_dir, memoryIndex);
     f_mkdir(g_aa_dir);
     res = f_open(&fp, path, FA_WRITE | FA_CREATE_ALWAYS);
     if (FR_OK != res)
-        CRASHF("Failed to open file %s for write: error %d", path, res);
+    {
+        WARNINGF("Memory not saved", "Cannot create %s (error %d).\n"
+                                     "The memory is kept until power off.\nCheck the SD card.", path, (int)res);
+        return;
+    }
     UINT bw;
 
-    //Write Header
-    tmpHeader[0] = 57; //magic
-    tmpHeader[1] = modstrw;
+    // Write Header
+    tmpHeader[0] = RXP_MAGIC;
+    tmpHeader[1] = 0; // reserved (was the pixel width of a version text before the title)
     tmpHeader[2] = f1;
-    tmpHeader[3] = span;
+    tmpHeader[3] = BSVALUES[span]; // kHz
 
-    //just use before reboot
+    // just use before reboot
     RXPHeader[memoryIndex][0] = tmpHeader[1];
     RXPHeader[memoryIndex][1] = tmpHeader[2];
     RXPHeader[memoryIndex][2] = tmpHeader[3];
@@ -2765,616 +1638,749 @@ static void StoreRXP(uint8_t memoryIndex, float complex *loadMemSpace)
     uint32_t loadLength = sizeof(uint32_t) * (RX_FILE_HEADER_LEN);
     res = f_write(&fp, tmpHeader, loadLength, &bw);
 
-    if (FR_OK != res || bw != loadLength)
-        CRASHF("Failed to write Header %s: error %d", path, res);
-
-    loadLength = sizeof(float complex) * (WWIDTH + 1);
-    res = f_write(&fp, loadMemSpace, loadLength, &bw);
-
-    if (FR_OK != res || bw != loadLength)
-        CRASHF("Failed to write Data %s: error %d", path, res);
-    f_close(&fp);
+    if (FR_OK == res && bw == loadLength)
+    {
+        loadLength = sizeof(float complex) * (WWIDTH + 1);
+        res = f_write(&fp, loadMemSpace, loadLength, &bw);
+    }
+    if (FR_OK == res && bw != loadLength)
+        res = FR_DENIED; // disk full
+    FRESULT rc = f_close(&fp);
+    if (FR_OK == res)
+        res = rc;
+    if (FR_OK != res)
+        WARNINGF("Memory not saved", "Writing %s failed (error %d).\n"
+                                     "The memory is kept until power off.\nCheck the SD card.", path, (int)res);
 }
 
-//Load Stored File
+// Load Stored File; returns 0 on success
 uint8_t LoadRXP(uint8_t memoryIndex, float complex *loadMemSpace)
 {
     FRESULT res;
     FIL fp;
     TCHAR path[64];
-    uint32_t tmpHeader[100] = {0}; //TempHeader
+    uint32_t tmpHeader[RX_FILE_HEADER_LEN] = {0};
 
-    sprintf(path, "%s/rx%03d.yhw", g_aa_dir, memoryIndex);
+    snprintf(path, sizeof path, "%s/rx%03d.yhw", g_aa_dir, memoryIndex);
     res = f_open(&fp, path, FA_READ | FA_OPEN_EXISTING);
-
     if (FR_OK != res)
-    {
         return 1;
-    }
 
-    //Read Header
+    // Read Header
     UINT br = 0;
     uint32_t loadLength = sizeof(uint32_t) * (RX_FILE_HEADER_LEN);
     res = f_read(&fp, tmpHeader, loadLength, &br);
-
     if (FR_OK != res || (loadLength != br))
     {
         f_close(&fp);
         return 2;
     }
 
-    //Read Data
+    // Read Data
     loadLength = sizeof(float complex) * (WWIDTH + 1);
     res = f_read(&fp, loadMemSpace, loadLength, &br);
     f_close(&fp);
-
     if (FR_OK != res || (loadLength != br))
-    {
         return 2;
-    }
 
-    /*
-    modstrw = tmpHeader[1];
-    f1 = tmpHeader[2];
-    span = tmpHeader[3];
-    */
-    //memoryIndex = 1 ~ 10; 0 is current if need
+    // memoryIndex = 1 ~ 3 (0 would be "current")
     RXPHeader[memoryIndex][0] = tmpHeader[1];
     RXPHeader[memoryIndex][1] = tmpHeader[2];
-    RXPHeader[memoryIndex][2] = tmpHeader[3];
+    // older files (magic 57) hold a span index of another table: not used
+    RXPHeader[memoryIndex][2] = (tmpHeader[0] == RXP_MAGIC) ? tmpHeader[3] : 0;
 
     return 0;
 }
 
-void Mem1(void) //                                  M1
-{
-    if (memMode == MEMMODE_LOAD && isM1Loaded)
-    {
-        //Load Data
-        memcpy(values, SavedValues1, (WWIDTH + 1) * 8);
+// Stored and Load using SD-Card by KD8CEC
+// ianlee
+static const int memBoxY[3] = {70, 97, 124};
 
-        modstrw = RXPHeader[1][0];
-        f1 = RXPHeader[1][1];
-        span = RXPHeader[1][2];
+static void MemSlot(int n) // n = 0..2
+{
+    if (memMode == MEMMODE_LOAD && isMLoaded[n])
+    {
+        // Show the stored curve with its own range; Auto would overwrite it at once
+        autofast = 0;
+        scanRequest = 0;
+        memcpy(values, savedValues[n], sizeof values);
+        const uint32_t mf = RXPHeader[n + 1][1], ms = RXPHeader[n + 1][2];
+        if (mf >= BAND_FMIN && mf <= CFG_GetParam(CFG_PARAM_BAND_FMAX))
+        { // a valid header only (a damaged one would break the following scans)
+            f1 = mf;
+            span = SpanFromKhz(ms, span); // kHz; unknown: the span stays
+        }
         isMeasured = 1;
+        drawEnd = WWIDTH;
+        redrawRequired = 1;
+    }
+    else if (memMode == MEMMODE_STORE && isMeasured)
+    {
+        memcpy(savedValues[n], values, sizeof values);
+        // the range belongs to the memory even if the SD card cannot be written
+        RXPHeader[n + 1][0] = 0; // reserved
+        RXPHeader[n + 1][1] = f1;
+        RXPHeader[n + 1][2] = BSVALUES[span];
+        UI_Frame(454, memBoxY[n], 25, 26, UI_WARN);
+        LCD_Present();
+        StoreRXP(n + 1, savedValues[n]);
+        isMLoaded[n] = 1;
+        memMode = MEMMODE_LOAD; // stored: back to Load
         redrawRequired = 1;
     }
 
-    if (memMode == MEMMODE_STORE && isMeasured)
-    {
-        memcpy(SavedValues1, values, (WWIDTH + 1) * 8);
-        LCD_Rectangle(LCD_MakePoint(454, 100), LCD_MakePoint(479, 125), 0xffff0000); //  Red
-        StoreRXP(1, SavedValues1);
-        isM1Loaded = 1;
-    }
-
     while (TOUCH_IsPressed())
-        ;
+    {
+    }
     DrawLoadStoreStatus();
 }
 
-void Mem2(void) //                                  M2
+void Mem1(void)
 {
-    if (memMode == MEMMODE_LOAD && isM2Loaded)
-    {
-        //Load Data
-        memcpy(values, SavedValues2, (WWIDTH + 1) * 8);
-
-        modstrw = RXPHeader[2][0];
-        f1 = RXPHeader[2][1];
-        span = RXPHeader[2][2];
-        isMeasured = 1;
-        redrawRequired = 1;
-    }
-
-    if (memMode == MEMMODE_STORE && isMeasured)
-    {
-        memcpy(SavedValues2, values, (WWIDTH + 1) * 8);
-        LCD_Rectangle(LCD_MakePoint(454, 100), LCD_MakePoint(479, 125), 0xffff0000); //  Red
-        StoreRXP(2, SavedValues2);
-        isM2Loaded = 1;
-    }
-    while (TOUCH_IsPressed())
-        ;
-    DrawLoadStoreStatus();
+    MemSlot(0);
 }
 
-void Mem3(void) //                                      M3
+void Mem2(void)
 {
-    if (memMode == MEMMODE_LOAD && isM3Loaded)
-    {
-        //Load Data
-        memcpy(values, SavedValues3, (WWIDTH + 1) * 8);
-
-        modstrw = RXPHeader[3][0];
-        f1 = RXPHeader[3][1];
-        span = RXPHeader[3][2];
-        isMeasured = 1;
-        redrawRequired = 1;
-    }
-
-    if (memMode == MEMMODE_STORE && isMeasured)
-    {
-        memcpy(SavedValues3, values, (WWIDTH + 1) * 8);
-        LCD_Rectangle(LCD_MakePoint(454, 100), LCD_MakePoint(479, 125), 0xffff0000); //  Red
-        StoreRXP(3, SavedValues3);
-        isM3Loaded = 1;
-    }
-
-    while (TOUCH_IsPressed())
-        ;
-    DrawLoadStoreStatus();
+    MemSlot(1);
 }
 
-static void DrawHelp(void)
+void Mem3(void)
 {
-    FONT_Write(FONT_FRAN, LCD_PURPLE, LCD_BLACK, 160, 20, "(Tap here to set F and Span)");
-    FONT_Write(FONT_FRAN, LCD_PURPLE, LCD_BLACK, 160, 140, "(Tap here to change graph type)");
-    FONT_Write(FONT_FRAN, LCD_PURPLE, LCD_BLACK, 160, 210, "(Tap here to set the cursor)");
-    LCD_Rectangle(LCD_MakePoint(0, 0), LCD_MakePoint(479, 59), 0xffff0000);             //  Red DH1AKF 05.10.2020
-    LCD_Rectangle(LCD_MakePoint(80, 60), LCD_MakePoint(400, 180), 0xffff0000);          //  Red
-    LCD_Rectangle(LCD_MakePoint(X0, 205), LCD_MakePoint(X0 + WWIDTH, 235), 0xffff0000); //  Red
-    LCD_Rectangle(LCD_MakePoint(0, 240), LCD_MakePoint(479, 271), 0xffff0000);          //  Red
-    LCD_Rectangle(LCD_MakePoint(1, 90), LCD_MakePoint(50, 233), 0xffff0000);            //  Red
-    //LCD_Rectangle(LCD_MakePoint(0, 240), LCD_MakePoint(479, 271),0xffff0000);//  Red
+    MemSlot(2);
 }
 
-static const TEXTBOX_t tb_PANVSWR[] =
-    {
-        (TEXTBOX_t){
-            .x0 = 0, .y0 = 248, .text = "Exit", .font = FONT_FRAN, .width = 50, .height = 22, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = LCD_RED, .cb = (void (*)(void))SWR_Exit0, .cbparam = 1, .next = (void *)&tb_PANVSWR[1]},
-        (TEXTBOX_t){
-            .x0 = 52, .y0 = 248, .text = "Menu2", .font = FONT_FRAN, .width = 40, .height = 22, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Switch_Menu, .cbparam = 1, .next = (void *)&tb_PANVSWR[2]},
-        (TEXTBOX_t){
-            .x0 = 94, .y0 = 248, .text = "Store", .font = FONT_FRAN, .width = 54, .height = 22, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Store, .cbparam = 1, .next = (void *)&tb_PANVSWR[3]},
-        (TEXTBOX_t){
-            .x0 = 150, .y0 = 248, .text = "Diagram Type", .font = FONT_FRAN, .width = 76, .height = 22, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = DiagType, .cbparam = 1, .next = (void *)&tb_PANVSWR[4]},
-        (TEXTBOX_t){
-            .x0 = 230, .y0 = 248, .text = "Save Snapshot", .font = FONT_FRAN, .width = 96, .height = 22, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Save_Snap, .cbparam = 1, .next = (void *)&tb_PANVSWR[5]},
-        (TEXTBOX_t){
-            .x0 = 328, .y0 = 248, .text = "Auto (fast)", .font = FONT_FRAN, .width = 80, .height = 22, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Auto_Fast, .cbparam = 1, .next = (void *)&tb_PANVSWR[6]},
-        (TEXTBOX_t){
-            .x0 = 410, .y0 = 248, .text = "Scan", .font = FONT_FRAN, .width = 67, .height = 22, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Scan, .cbparam = 1, .next = (void *)&tb_PANVSWR[7]},
-        (TEXTBOX_t){
-            .x0 = 0, .y0 = 193, .text = "Z-", .font = FONT_FRAN, .width = 24, .height = 25, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = ZoomMinus, .cbparam = 1, .next = (void *)&tb_PANVSWR[8]},
-        (TEXTBOX_t){
-            .x0 = 454, .y0 = 193, .text = "Z+", .font = FONT_FRAN, .width = 24, .height = 25, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = ZoomPlus, .cbparam = 1, .next = (void *)&tb_PANVSWR[9]},
-        (TEXTBOX_t){
-            .x0 = 454, .y0 = 100, .text = "M1", .font = FONT_FRAN, .width = 24, .height = 25, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Mem1, .cbparam = 1, .next = (void *)&tb_PANVSWR[10]},
-        (TEXTBOX_t){
-            .x0 = 454, .y0 = 127, .text = "M2", .font = FONT_FRAN, .width = 24, .height = 25, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Mem2, .cbparam = 1, .next = (void *)&tb_PANVSWR[11]},
-        (TEXTBOX_t){
-            .x0 = 454,
-            .y0 = 154,
-            .text = "M3",
-            .font = FONT_FRAN,
-            .width = 24,
-            .height = 25,
-            .center = 1,
-            .border = 1,
-            .fgcolor = M_FGCOLOR,
-            .bgcolor = M_BGCOLOR,
-            .cb = Mem3,
-            .cbparam = 1,
-        },
-
-};
-
-//Stored and Load using SD-Card by KD8CEC
-//ianlee
-#define LOAD_EMPTY LCD_GRAY
-#define LOAD_EXISTS LCD_BLUE
-#define STORE_EMPTY LCD_YELLOW
-#define STORE_EXISTS LCD_RED
-
-void DrawLoadStoreStatus()
+void DrawLoadStoreStatus(void)
 {
-    //if (Switch != 0)
-    //    return;
+    const int store = (memMode != MEMMODE_LOAD);
 
-    if (memMode == MEMMODE_LOAD) //Load
-    {
-        TEXTBOX_SetText(&SWR1, 2, "Load");
-    }
-    else
-    {
-        TEXTBOX_SetText(&SWR1, 2, "Store");
-        LCD_Rectangle(LCD_MakePoint(95, 249), LCD_MakePoint(95 + 52, 249 + 20), LCD_RED); //  Red
-    }
-
-    TEXTBOX_SetText(&SWR1, 9, "M1");
-    TEXTBOX_SetText(&SWR1, 10, "M2");
-    TEXTBOX_SetText(&SWR1, 11, "M3");
-
-    int memoryDrawColor = 0;
-
-    if (memMode == MEMMODE_LOAD)
-    {
-        memoryDrawColor = isM1Loaded ? LOAD_EXISTS : LOAD_EMPTY;
-    }
-    else
-    {
-        memoryDrawColor = isM1Loaded ? STORE_EXISTS : STORE_EMPTY;
-    }
-
-    LCD_Rectangle(LCD_MakePoint(454, 100), LCD_MakePoint(478, 125), memoryDrawColor); //  Red
-
-    if (memMode == MEMMODE_LOAD)
-    {
-        memoryDrawColor = isM2Loaded ? LOAD_EXISTS : LOAD_EMPTY;
-    }
-    else
-    {
-        memoryDrawColor = isM2Loaded ? STORE_EXISTS : STORE_EMPTY;
-    }
-
-    LCD_Rectangle(LCD_MakePoint(454, 127), LCD_MakePoint(478, 152), memoryDrawColor); //  Red
-
-    if (memMode == MEMMODE_LOAD)
-    {
-        memoryDrawColor = isM3Loaded ? LOAD_EXISTS : LOAD_EMPTY;
-    }
-    else
-    {
-        memoryDrawColor = isM3Loaded ? STORE_EXISTS : STORE_EMPTY;
-    }
-
-    LCD_Rectangle(LCD_MakePoint(454, 154), LCD_MakePoint(478, 179), memoryDrawColor);
-}
-
-static int Beeper = 0;
-
-void OneBeep(int repeatNumber)
-{ // one or (repeatNumber) of beeps
-    int counter = repeatNumber;
-    if ((BeepOn1 == 1) && (Beeper == 1))
-    {
-        while (--counter >= 0)
+    LCD_BeginFrame();
+    // remove old frame corners (they lie outside the rounded buttons)
+    LCD_FillRect(LCD_MakePoint(FB_X(2), FB_Y), LCD_MakePoint(FB_X(2) + FB_W, FB_Y + FB_H), BackGrColor);
+    for (int n = 0; n < 3; n++)
+        LCD_FillRect(LCD_MakePoint(454, memBoxY[n]), LCD_MakePoint(454 + 24, memBoxY[n] + 25), BackGrColor);
+    if (Switch == 0)
+    { // menu 1: scale, LOG or LOG with a small superscript 2
+        if (loglog == 1)
         {
-            UB_TIMER2_Init_FRQ(880);
-            UB_TIMER2_Start();
-            Sleep(100);
-            UB_TIMER2_Stop();
+            UI_SetLabel(&tb_PANVSWR[2], "LOG  "); // the spaces make room for the 2
+            const int wl = FONT_GetStrPixelWidth(FONT_FRANBIG, "LOG");
+            const int x = FB_X(2) + (FB_W + 1 - FONT_GetStrPixelWidth(FONT_FRANBIG, "LOG  ")) / 2 + wl + 1;
+            UI_Text(FONT_FRAN, x, FB_Y + 3, "2", UI_TXT);
+        }
+        else
+            UI_SetLabel(&tb_PANVSWR[2], "LOG");
+    }
+    else
+    {
+        UI_SetLabel(&tb_PANVSWR[2], store ? "STORE" : "LOAD");
+        if (store)
+            UI_Frame(FB_X(2), FB_Y, FB_W + 1, FB_H + 1, UI_WARN);
+    }
+
+    UI_SetLabel(&tb_PANVSWR[8], "M1");
+    UI_SetLabel(&tb_PANVSWR[9], "M2");
+    UI_SetLabel(&tb_PANVSWR[10], "M3");
+
+    // Used memories are framed: green can be loaded, red would be overwritten
+    for (int n = 0; n < 3; n++)
+    {
+        if (isMLoaded[n])
+            UI_Frame(454, memBoxY[n], 25, 26, store ? UI_WARN : UI_GOOD);
+    }
+    LCD_EndFrame();
+}
+
+//==============================================================================
+//                             Buttons / callbacks
+//==============================================================================
+// Span of about f/3 that keeps the sweep inside the band limits
+static BANDSPAN DefaultSpan(uint32_t fHz)
+{
+    BANDSPAN s = SpanNear(fHz / 3000);
+    while (s > BS2 && !SpanFits(fHz, s))
+        s--;
+    return s;
+}
+
+// Sweep settings (own to this window): PAN_F1 in Hz, PAN_SPAN in kHz (a BSVALUES
+// entry; anything else, e.g. an index from an older version, means "not set")
+static void LoadBkups(void)
+{
+    uint32_t fbkup = CFG_GetParam(CFG_PARAM_PAN_F1);
+    if (fbkup != 0 && fbkup >= BAND_FMIN && fbkup <= CFG_GetParam(CFG_PARAM_BAND_FMAX) && (fbkup % 100) == 0)
+        f1 = fbkup;
+    else
+        f1 = 14000000;
+
+    span = SpanFromKhz(CFG_GetParam(CFG_PARAM_PAN_SPAN), DefaultSpan(f1));
+    autoScanFactor = CFG_GetParam(CFG_PARAM_PAN_AUTOSPEED);
+}
+
+static void SaveBkups(void)
+{
+    if (CFG_GetParam(CFG_PARAM_PAN_F1) != f1 || CFG_GetParam(CFG_PARAM_PAN_SPAN) != BSVALUES[span])
+    {
+        CFG_SetParam(CFG_PARAM_PAN_F1, f1);
+        CFG_SetParam(CFG_PARAM_PAN_SPAN, BSVALUES[span]);
+        CFG_Flush();
+    }
+}
+
+void ShowFr(int digits) // digits: 0 ...3
+{
+    static const char *const fmt[4] = {"F: %4.0f MHz ", "F: %4.1f MHz ", "F: %4.2f MHz ", "F: %4.3f MHz "};
+    char str[24];
+
+    if (digits < 0)
+        digits = 0;
+    if (digits > 3)
+        digits = 3;
+    freqMHzf = (float)(CFG_GetParam(CFG_PARAM_MEAS_F) / 1000000.);
+    snprintf(str, sizeof str, fmt[digits], freqMHzf);
+
+    LCD_FillRect(LCD_MakePoint(0, 70), LCD_MakePoint(200, 125), BackGrColor);
+    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 8, 70, str); // WK
+}
+
+void ZoomMinus(void)
+{
+    if (span > 0)
+    {
+        span--;
+        scanRequest = 1; // several quick taps are merged into one scan
+    }
+}
+
+void ZoomPlus(void)
+{
+    if (span < BS1000M)
+    {
+        span++;
+        scanRequest = 1;
+    }
+}
+
+void Switch_Menu(void) // Button 1
+{
+    Switch = !Switch;
+    UI_SetLabel(&tb_PANVSWR[1], "MENU");
+    redrawRequired = 1;
+}
+
+void Store(void) // Button 2: LOG scale (menu 1) or LOAD / STORE (menu 2)
+{
+    if (Switch == 0)
+    {
+        loglog = !loglog;
+        CFG_SetParam(CFG_PARAM_LOGLOG, loglog);
+        CFG_Flush();
+        DrawLoadStoreStatus();
+        redrawRequired = 1;
+        return;
+    }
+    autofast = 0;
+
+    {
+        if (memMode == MEMMODE_LOAD)
+        {
+            // Change to Store Mode
+            if (isMeasured == 1)
+                memMode = MEMMODE_STORE;
+        }
+        else
+        {
+            // Change to Load Mode
+            memMode = MEMMODE_LOAD;
         }
     }
+    DrawLoadStoreStatus();
+    redrawRequired = 1;
 }
 
-void PANVSWR2_Proc(void) // **************************************************************************+*********
+void DiagType(void) // Button 3 (central)
 {
-    int FirstRun = 1;
+    autofast = 0;
+
+    // toggle Diagram Type
+    if (grType == GRAPH_VSWR)
+        grType = GRAPH_VSWR_Z;
+    else if (grType == GRAPH_VSWR_Z)
+        grType = GRAPH_VSWR_RX;
+    else if (grType == GRAPH_VSWR_RX)
+        grType = GRAPH_RX;
+    else if ((grType == GRAPH_RX) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1))
+        grType = GRAPH_S11;
+    else if (grType == GRAPH_RX)
+        grType = GRAPH_SMITH;
+    else if (grType == GRAPH_S11)
+        grType = GRAPH_SMITH;
+    else
+        grType = GRAPH_VSWR;
+
+    redrawRequired = 1; // RedrawWindow() renders on the hidden layer
+}
+
+void Save_Snap(void) // Button 4
+{
+    autofast = 0;
+    if (!isMeasured || isSaved)
+        return;
+    LCD_BeginFrame(); // the date stamp is only for the file, never shown
+    save_snapshot_files();
+    DrawFootText(); // the buttons come back on every path (saved, error, no name)
+    LCD_EndFrame();
+    if (isSaved)
+        DrawSavedText();
+}
+
+static void Frequency(void);
+
+// Button 4: FREQ (menu 1) or SNAP (menu 2)
+void Btn4(void)
+{
+    if (Switch == 0)
+        Frequency();
+    else
+        Save_Snap();
+}
+
+// Button 5: STOP -> FAST -> FINE -> STOP (both menus)
+void Btn5(void)
+{
+    autofast = (autofast + 1) % 3;
+    holdScale = 0;
+    redrawRequired = 1;
+    DrawFootText();
+}
+
+// Used by Frequency Sweep Measurement
+static void Frequency(void)
+{
+    uint32_t FreqkHz = f1 / 1000;
+    if (PanFreqWindow(&FreqkHz, &span, true))
+    {
+        // Span or frequency has been changed
+        f1 = 1000 * FreqkHz;
+        isMeasured = 0;
+        SaveBkups();
+    }
+    redrawRequired = 1;
+}
+
+// Cursor buttons: "<" above Z-, ">" above Z+
+#define CUR_Y 166
+#define CUR_W 24
+#define CUR_H 25
+#define CUR_L_X 0
+#define CUR_R_X 454
+
+void DrawFootText(void)
+{
+    static const UI_Button_t cur[2] = {
+        {.x = CUR_L_X, .y = CUR_Y, .w = CUR_W, .h = CUR_H, .label = "<", .flags = UI_F_CENTER | UI_F_SMALL},
+        {.x = CUR_R_X, .y = CUR_Y, .w = CUR_W, .h = CUR_H, .label = ">", .flags = UI_F_CENTER | UI_F_SMALL}};
+
+    LCD_BeginFrame();
+    // the accent / warning frames reach outside the rounded buttons: clear the
+    // footer first, so that no frame corner stays when a button is switched off
+    LCD_FillRect(LCD_MakePoint(0, FB_Y - 1), LCD_MakePoint(479, 271), BackGrColor);
+    UI_DrawButtons(tb_PANVSWR, PV_NBTN);
+    UI_DrawButtons(cur, 2);
+
+    static const char *const run[3] = {"STOP", "FAST", "FINE"};
+    UI_SetLabel(&tb_PANVSWR[4], Switch == 0 ? "FREQ" : "SNAP");
+    UI_SetLabel(&tb_PANVSWR[5], run[autofast % 3]);
+    DrawLoadStoreStatus();
+    if (autofast != 0) // running: accent frame
+        UI_Frame(FB_X(5), FB_Y, FB_W + 1, FB_H + 1, UI_ACC);
+    LCD_EndFrame();
+}
+
+static UI_Button_t tb_PANVSWR[PV_NBTN] = {
+    UI_EDGE_BTN(FB_X(0), FB_Y, FB_W, FB_H, "EXIT"),
+    UI_EDGE_BTN(FB_X(1), FB_Y, FB_W, FB_H, "MENU"),
+    UI_EDGE_BTN(FB_X(2), FB_Y, FB_W, FB_H, "LOG"),
+    UI_EDGE_BTN(FB_X(3), FB_Y, FB_W, FB_H, "TYPE"),
+    UI_EDGE_BTN(FB_X(4), FB_Y, FB_W, FB_H, "FREQ"),
+    UI_EDGE_BTN(FB_X(5), FB_Y, FB_W, FB_H, "STOP"),
+    {.x = 0, .y = 193, .w = 25, .h = 26, .label = "Z-", .flags = UI_F_CENTER | UI_F_SMALL},
+    {.x = 454, .y = 193, .w = 25, .h = 26, .label = "Z+", .flags = UI_F_CENTER | UI_F_SMALL},
+    {.x = 454, .y = 70, .w = 25, .h = 26, .label = "M1", .flags = UI_F_CENTER | UI_F_SMALL},
+    {.x = 454, .y = 97, .w = 25, .h = 26, .label = "M2", .flags = UI_F_CENTER | UI_F_SMALL},
+    {.x = 454, .y = 124, .w = 25, .h = 26, .label = "M3", .flags = UI_F_CENTER | UI_F_SMALL},
+};
+static void (*const pv_act[PV_NBTN])(void) = {
+    SWR_Exit0, Switch_Menu, Store, DiagType, Btn4, Btn5, ZoomMinus, ZoomPlus, Mem1, Mem2, Mem3};
+
+//==============================================================================
+//                         Panoramic scan: main procedure
+//==============================================================================
+void PANVSWR2_Proc(void)
+{
     rqExitSWR = false;
-    activeLayerX = 1;
-    BSP_LCD_SelectLayer(activeLayerX);
+    BSP_LCD_SelectLayer(1);
     LCD_ShowActiveLayerOnly();
     cursorVisible = 0; // in the beginning not visible
-    ClearScreen = 1;
-    autofast = 0; // no fast mode
-    Saving = 0;
+    autofast = 0;      // no fast mode
     redrawRequired = 0;
     SetColours();
     loglog = CFG_GetParam(CFG_PARAM_LOGLOG);
     AutoCursor = CFG_GetParam(CFG_PARAM_CURSOR);
     ManualCursor = 0;
-    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 1)
-        cursorPos = WWIDTH / 2;
-    else
-        cursorPos = 0;
+    cursorPos = (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 1) ? (WWIDTH / 2) : 0;
     Switch = 0; // menu 1
-    isStored = 0;
     holdScale = 0;
+    memMode = MEMMODE_LOAD;
     f1 = CFG_GetParam(CFG_PARAM_PAN_F1);
-    GetBS(f1 / 1000);
-    BSP_LCD_SelectLayer(activeLayerX);
     LCD_FillAll(BackGrColor);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 120, 100, "Panoramic scan mode");
-    Sleep(500);
 
-    //ianlee
-    //Managment Memory
-    //Alloccate memory
+    if(ColourSelection == 1) axisColor = WGRIDCOLOR_DAY;
 
-    //Check Saved File
-    isM1Loaded = 0;
-    isM2Loaded = 0;
-    isM3Loaded = 0;
-
-    SavedValues1 = (float complex *)SDRH_malloc(sizeof(float complex) * (WWIDTH + 1));
-    SavedValues2 = (float complex *)SDRH_malloc(sizeof(float complex) * (WWIDTH + 1));
-    SavedValues3 = (float complex *)SDRH_malloc(sizeof(float complex) * (WWIDTH + 1));
-
-    //Check Exists Stored File and Load Stored RXP
-    if (LoadRXP(1, SavedValues1) == 0)
+    // ianlee: memory slots, one block allocated while this screen is active
+    float complex *block = (float complex *)malloc(3 * sizeof(float complex) * (WWIDTH + 1));
+    if (!block)
     {
-        isM1Loaded = 1;
+        FONT_Write(FONT_FRANBIG, LCD_RED, BackGrColor, 120, 130, "Out of memory");
+        Sleep(2000);
+        return;
+    }
+    for (int n = 0; n < 3; n++)
+    {
+        savedValues[n] = block + (size_t)n * (WWIDTH + 1);
+        isMLoaded[n] = (LoadRXP(n + 1, savedValues[n]) == 0);
     }
 
-    if (LoadRXP(2, SavedValues2) == 0)
-    {
-        isM2Loaded = 1;
-    }
-
-    if (LoadRXP(3, SavedValues3) == 0)
-    {
-        isM3Loaded = 1;
-    }
-
-    DrawLoadStoreStatus();
     LoadBkups();
-
     grType = GRAPH_VSWR;
 
-    if (0 == modstrw)
+
+
+    autofast = 1; // the sweep starts at once in FAST
+    isSaved = 0;
+    while (TOUCH_IsPressed()) // the tap that opened this window
+        Sleep(0);
+
+    // clear both layers, then draw the first real frame
     {
-        modstrw = FONT_GetStrPixelWidth(FONT_FRAN, modstr);
+        uint32_t l = BSP_LCD_GetActiveLayer();
+        BSP_LCD_SelectLayer(!l);
+        LCD_FillAll(BackGrColor);
+        BSP_LCD_SelectLayer(l);
+        LCD_FillAll(BackGrColor);
     }
-    if (!isMeasured)
-    {
-        DrawGrid(1);
-        DrawHelp();
-        isSaved = 0;
-    }
-    else
-        RedrawWindow();
+    redrawRequired = 1;
 
-    TEXTBOX_InitContext(&SWR1);
-
-    TEXTBOX_Append(&SWR1, (TEXTBOX_t *)tb_PANVSWR);
-    TEXTBOX_DrawContext(&SWR1);
-
-    DrawFootText();
-
-    while (!TOUCH_IsPressed())
-        ;
-
-    BSP_LCD_SelectLayer(!activeLayerX);
-    LCD_FillAll(BackGrColor);
-    BSP_LCD_SelectLayer(activeLayerX);
-    LCD_FillAll(BackGrColor);
-
+    int touchLatched = 0;
     while (!rqExitSWR)
     {
-        Sleep(0); //for autosleep to work
-        if (TEXTBOX_HitTest(&SWR1))
+        Sleep(0); // for autosleep to work
+        BeepService();
+        if (UI_HitTap(tb_PANVSWR, pv_act, PV_NBTN) >= 0)
             Sleep(10);
+        if (rqExitSWR)
+            break; // EXIT: no further sweep (FAST/FINE would start one more)
 
-        if (TOUCH_Poll(&pt))
+        if (touchLatched) // one action per tap instead of Sleep(100)
+        {
+            if (!TOUCH_IsPressed())
+                touchLatched = 0;
+        }
+        else if (TOUCH_Poll(&pt))
         {
             Beeper = 1;
             if (pt.y < 60)
-                Frequency(); //              Special Functions (invisible)
+                Frequency(); // Special Functions (invisible)
             else if ((pt.y < 190) && (pt.x > 60) && (pt.x < 400))
             {
                 DiagType(); // next diagram type
-                ClearScreen = 1;
                 OneBeep(1);
-                Sleep(200);
+                touchLatched = 1;
             }
             else if ((pt.y > 205) && (pt.y < 235) && (pt.x >= X0))
-            { // Set Cursor
-                cursorPos = pt.x - X0;
-                if (cursorPos > WWIDTH - 10)
-                    cursorPos = WWIDTH - 10;
-                ManualCursor = 1;
-                redrawRequired = 1;
+            { // Set Cursor: follows the finger
                 OneBeep(1);
-                Sleep(200);
-            }
-            else if ((pt.x >= 0) && (pt.x <= 44))
-            {
-                if (FirstRun == 1)
+                do
                 {
-                    FirstRun = 2;
-                    autofast = 1;
-                }
-                else
-                {
-                    if ((pt.y >= 93) && (pt.y <= 128))
-                    { //       "<"
-                        autofast = 0;
-                        redrawRequired = 0;
-                        OneBeep(1);
-                        DecrCursor();
-                        while (TOUCH_IsPressed())
-                        {
-                            DecrCursor();
-                            if (cursorChangeCount >= 5)
-                                Beeper = 0;
-                        }
-                        cursorChangeCount = 0;
-                    }
-                    else if ((pt.y >= 132) && (pt.y <= 167))
-                    { // ">"
-                        autofast = 0;
-                        redrawRequired = 0;
-                        OneBeep(1);
-                        IncrCursor();
-                        while (TOUCH_IsPressed())
-                        {
-                            IncrCursor();
-                            if (cursorChangeCount >= 5)
-                                Beeper = 0;
-                        }
-                        cursorChangeCount = 0;
-                    }
-                }
+                    int x = (int)pt.x - X0;
+                    if (x < 0)
+                        x = 0;
+                    if (x > WWIDTH - 10)
+                        x = WWIDTH - 10;
+                    SetCursor((uint32_t)x);
+                } while (TOUCH_Poll(&pt));
             }
-        }
-        // redrawRequired=1;//in case of "Save Snapshot"
-
-        if (autofast == 0)
-        {
-            holdScale = 0;
-        }
-        else
-        {
-            // in fast mode alternate the active layer
-            activeLayerX = !BSP_LCD_GetActiveLayer();
-            BSP_LCD_SelectLayer(activeLayerX);
-            ScanRXFast();
-            RedrawWindow();
-            holdScale = 1;
-            if (FirstRun == 2)
-            {
-                FirstRun = 0;
+            else if ((pt.y >= CUR_Y) && (pt.y < CUR_Y + CUR_H) &&
+                     ((pt.x <= CUR_L_X + CUR_W) || (pt.x >= CUR_R_X)))
+            { // "<" above Z-, ">" above Z+
                 autofast = 0;
+                redrawRequired = 0;
+                OneBeep(1);
+                CursorHold((pt.x <= CUR_L_X + CUR_W) ? -1 : 1);
             }
-            redrawRequired = 0;
-            autosleep_timer = 30000; //CFG_GetParam(CFG_PARAM_LOWPWR_TIME);
         }
+
+        if (!autofast)
+            holdScale = 0;
+
+        if (scanRequest)
+        {
+            const int full = (scanRequest == 2);
+            scanRequest = 0;
+            if (ScanRXFast(full ? 1 : ScanStep()))
+                redrawRequired = 1;
+        }
+        else if (autofast)
+        {
+            if (ScanRXFast(autofast == 2 ? 1 : ScanStep())) // FINE: every column
+            {
+                RedrawWindow(); // hidden layer -> vsync -> visible
+                holdScale = 1;
+                redrawRequired = 0;
+                autosleep_timer = 30000;
+            }
+        }
+
+        if (!autofast && genRunning)
+        {
+            GEN_SetMeasurementFreq(0);
+            genRunning = 0;
+        }
+
         if (redrawRequired != 0)
         {
             RedrawWindow();
-            DrawFootText();
             redrawRequired = 0;
         }
-        LCD_ShowActiveLayerOnly();
     }
+    if (genRunning)
+    {
+        GEN_SetMeasurementFreq(0);
+        genRunning = 0;
+    }
+    SaveBkups(); // span changed by ZOOM is kept for the next time
     Sleep(100);
-    SDRH_free(SavedValues3);
-    SDRH_free(SavedValues2);
-    SDRH_free(SavedValues1);
+    for (int n = 0; n < 3; n++)
+        savedValues[n] = NULL;
+    free(block);
 }
 
-TEXTBOX_CTX_t Quartz_ctx;
+//================================================================================================
+//                                       Quartz
+//------------------------------------------------------------------------------------------------
+// Steps: FREQ (expected frequency), CAL (fixture capacitance Cfix, no quartz), MEASURE (wide scan
+// of 1 MHz for Fs / Fp and the parallel capacitance, then 10 kHz scans around Fs (Fs, Rs) and
+// around Fp (maximum of R)). Cs = 2 Ctot (Fp - Fs) / Fs with Ctot = quartz C0 + Cfix, the whole
+// capacitance across the motional arm. EXIT works at any time, also during the scans. GRAPH: R / X of the last scan.
+enum { QB_EXIT, QB_ACT, QB_FREQ, QB_GRAPH, QB_N };
+static UI_Button_t s_qb[QB_N];
+static int s_quCal, s_quRes, s_quExit; // C0 measured, results valid, EXIT touched
+static float s_quCfix, s_quC0, s_quCs, s_quLs, s_quQ;
+static const char *s_quWhat = "";      // scan shown in the progress line
 
-int QuartzSel;
-float C0;
+#define QU_STEP_Y (UI_TOP + 50)
+#define QU_RES_Y (UI_TOP + 124)
 
-void QuCalibrate(void)
+// Every scan point: progress bar, EXIT. Nonzero: stop.
+static int QuPoll(int i)
 {
-    //If you do not want to force the frequency setting step, remove or add comment mark following 5 lines.
-    //by KD8CEC
-    if (span > BS1000)
-        span = BS1000; // maximum: 1 MHz
-    ScanRX(1);         //only compute C0
-    C0 = Cp;
-    char str[50];
-    sprintf(str, "C0 = %.2f pF", 1e12 * C0);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 200, 100, str);
-    sCalib = 1;
-    LCD_FillRect(LCD_MakePoint(0, 180), LCD_MakePoint(440, 215), BackGrColor);
-    Sleep(2000);
-}
-
-void QuMeasure(void)
-{
-    //int i;
-    char str[50];
-    float Cs, Ls, Q;
-
-    LCD_FillRect(LCD_MakePoint(0, 180), LCD_MakePoint(479, 227), BackGrColor);
-    if (span > BS1000)
-        span = BS1000; // maximum: 1 MHz
-    //test((char) span);//Testpunkt
-    ScanRX(0);
-    Cp -= C0;
-    sprintf(str, "Cp = %.2f  ", 1e12 * Cp);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 200, 140, str);
-    sprintf(str, "Fs = %d  ", (int)Fs);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 200, 60, str);
-    sprintf(str, "Fp = %d  ", (int)Fp);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 200, 100, str);
-
-    Sleep(2000);
-    DrawGrid(GRAPH_RX);
-    DrawRX(1, 0);
-    //Sleep(2000);
-
-    //========================================================================================================
-    //04/13/2019 by KD8CEC, user request
-    //Wait for Touch
-    FONT_Write(FONT_FRANBIG, LCD_RED, BackGrColor, 0, 180, "Touch the screen for the next step");
-    while (!TOUCH_Poll(&pt))
+    static uint32_t last;
+    LCDPoint p;
+    if (TOUCH_Poll(&p) && UI_FindButton(s_qb, 1, p) == QB_EXIT)
+        s_quExit = 1;
+    if (s_quExit)
+        return 1;
+    if (i == 0 || i == WWIDTH || HAL_GetTick() - last >= 100)
     {
+        last = HAL_GetTick();
+        const int x0 = UI_M + 12, w = UI_W - 2 * UI_M - 24;
+        LCD_FillRect(LCD_MakePoint(x0, QU_STEP_Y + 56), LCD_MakePoint(x0 + w, QU_STEP_Y + 59), UI_EDGE);
+        LCD_FillRect(LCD_MakePoint(x0, QU_STEP_Y + 56), LCD_MakePoint(x0 + (w * i) / WWIDTH, QU_STEP_Y + 59), UI_ACC);
+        LCD_Present();
     }
-    //-------------------------------------------------------------------------------------------------------
-    Beep(1);
-    span = BS10; // second measurement
-    f1 = Fs;
-    ScanRX(0);
-    Cp -= C0;
-    LCD_FillAll(BackGrColor);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 150, 20, "Quartz Data ");
-    sprintf(str, "Fs = %d  ", (int)Fs);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 20, 60, str);
-    sprintf(str, "Fp = %d  ", (int)Fp);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 240, 60, str);
-    if (Fs != 0)
-    {
-        sprintf(str, "Cp = %.2f pF ", 1e12 * Cp);
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 240, 100, str);
+    return 0;
+}
 
-        if (Fp != 0)
+static void QuSetRange(uint32_t center, BANDSPAN bs)
+{ // f1 as FStart() expects it (start or centre frequency, Config "Sweep center")
+    span = bs;
+    const uint32_t half = 500u * BSVALUES[span];
+    f1 = CFG_GetParam(CFG_PARAM_PAN_CENTER_F) ? center : (center > half ? center - half : 0);
+}
+
+static void QuRow(int col, int row, const char *name, const char *val)
+{
+    const int x = UI_M + 12 + col * 228, y = QU_RES_Y + 6 + row * 21;
+    UI_Text(FONT_FRAN, x, y, name, UI_SUB);
+    UI_Text(FONT_FRAN, x + 40, y, val, s_quRes ? UI_TXT : UI_SUB);
+}
+
+static void QuDraw(void)
+{
+    char buf[48];
+    const uint32_t f = CFG_GetParam(CFG_PARAM_MEAS_F);
+    s_qb[QB_ACT].label = s_quCal ? "MEASURE" : "CAL";
+    s_qb[QB_GRAPH].flags = s_quRes ? UI_F_CENTER : UI_F_OFF;
+    UI_Begin("Quartz");
+
+    UI_Box(UI_M, UI_TOP, UI_W - 2 * UI_M, 44, UI_TILE, UI_EDGE, 1);
+    UI_Text(FONT_FRAN, UI_M + 12, UI_TOP + 2, "Expected frequency", UI_SUB);
+    snprintf(buf, sizeof buf, "%lu.%06lu MHz", (unsigned long)(f / 1000000), (unsigned long)(f % 1000000));
+    UI_Text(FONT_FRANBIG, UI_M + 12, UI_TOP + 16, buf, UI_TXT);
+
+    UI_Box(UI_M, QU_STEP_Y, UI_W - 2 * UI_M, 68, UI_TILE, UI_EDGE, 1);
+    UI_Text(FONT_FRAN, UI_M + 12, QU_STEP_Y + 6, "1. CAL without the quartz (fixture capacitance)", s_quCal ? UI_SUB : UI_ACC);
+    if (s_quCal)
+    {
+        snprintf(buf, sizeof buf, "Cfix %.2f pF", 1e12f * s_quCfix);
+        UI_Text(FONT_FRAN, UI_W - UI_M - 110, QU_STEP_Y + 6, buf, UI_GOOD);
+    }
+    UI_Text(FONT_FRAN, UI_M + 12, QU_STEP_Y + 28, "2. Insert the quartz, then MEASURE", s_quCal ? UI_ACC : UI_SUB);
+    UI_Text(FONT_FRAN, UI_W - UI_M - 110, QU_STEP_Y + 28, s_quWhat, UI_SUB);
+
+    UI_Box(UI_M, QU_RES_Y, UI_W - 2 * UI_M, 92, UI_TILE, UI_EDGE, 1);
+    const char *na = "-";
+    snprintf(buf, sizeof buf, "%lu Hz", (unsigned long)Fs);
+    QuRow(0, 0, "Fs", s_quRes && Fs ? buf : na);
+    snprintf(buf, sizeof buf, "%lu Hz", (unsigned long)Fp);
+    QuRow(0, 1, "Fp", s_quRes && Fp ? buf : na);
+    snprintf(buf, sizeof buf, "%.1f Ohm", Rs);
+    QuRow(0, 2, "Rs", s_quRes && Fs ? buf : na);
+    snprintf(buf, sizeof buf, "%.0f", s_quQ);
+    QuRow(0, 3, "Q", s_quRes && s_quQ > 0.f ? buf : na);
+    snprintf(buf, sizeof buf, "%.2f mH", 1e3f * s_quLs);
+    QuRow(1, 0, "Ls", s_quRes && s_quLs > 0.f ? buf : na);
+    snprintf(buf, sizeof buf, "%.2f fF", 1e15f * s_quCs);
+    QuRow(1, 1, "Cs", s_quRes && s_quCs > 0.f ? buf : na);
+    snprintf(buf, sizeof buf, "%.2f pF", 1e12f * s_quC0);
+    QuRow(1, 2, "C0", s_quRes && Fs ? buf : na);
+    if (s_quRes && !Fs)
+        UI_Text(FONT_FRAN, UI_M + 240, QU_RES_Y + 69, "No resonance found", UI_WARN);
+    UI_DrawButtons(s_qb, QB_N); // over the cards
+    UI_End();
+}
+
+static void QuCalibrate(void)
+{
+    QuSetRange(CFG_GetParam(CFG_PARAM_MEAS_F), BS1000);
+    s_quWhat = "";
+    QuPoll(0);
+    if (ScanRX(1, QuPoll))
+    {
+        s_quCfix = Cp;
+        s_quCal = 1;
+        s_quRes = 0;
+    }
+}
+
+static void QuMeasure(void)
+{
+    const uint32_t f = CFG_GetParam(CFG_PARAM_MEAS_F);
+    Fs = Fp = 0;
+    s_quRes = 0;
+    s_quWhat = "wide scan";
+    QuDraw();
+    QuSetRange(f, BS1000); // +- 500 kHz: Fs and Fp
+    if (!ScanRX(0, QuPoll))
+        return;
+    const float ctot = Cp; // 650 kHz below the range: quartz C0 + Cfix (+ a little of the motional arm)
+    if (Fs)
+    { // narrow scan around Fs: Fs and Rs more exactly
+        s_quWhat = "fine scan Fs";
+        QuDraw();
+        QuSetRange(Fs, BS10);
+        if (!ScanRX(0, QuPoll))
+            return;
+    }
+    if (Fs && Fp > Fs)
+    { // narrow scan around Fp (wide scan: one column is 2.5 kHz): Fp at the maximum of R
+        s_quWhat = "fine scan Fp";
+        QuDraw();
+        const uint32_t fs = Fs;
+        QuSetRange(Fp, BS10);
+        if (!ScanRX(0, QuPoll))
+            return;
+        Fs = fs; // no Fs in this range
+        int im = 0;
+        for (int i = 1; i <= WWIDTH; i++)
+            if (crealf(values[i]) > crealf(values[im]))
+                im = i;
+        Fp = FStart() + (uint32_t)im * DeltaF();
+    }
+    s_quC0 = ctot - s_quCfix;
+    s_quCs = s_quLs = s_quQ = 0.f;
+    if (Fs && Fp > Fs)
+    {
+        s_quCs = 2.0f * ctot * (float)(Fp - Fs) / (float)Fs;
+        if (s_quCs > 0.f)
         {
-            Cs = 2.0f * Cp * (Fp - Fs) / Fs;
-            sprintf(str, "Cs = %.4f pF ", 1e12 * Cs);
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 20, 100, str);
-            Ls = 1 / (Cs * 39.478f * Fs * Fs);
-            sprintf(str, "Ls = %.1f mH ", 1e3 * Ls);
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 20, 140, str);
-            sprintf(str, "Rs = %.1f Ohm", Rs);
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 20, 180, str);
-            Q = (1 / Rs) * sqrtf(Ls / Cs);
-            sprintf(str, "Q = %.0f   ", Q);
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 240, 180, str);
+            s_quLs = 1 / (s_quCs * 39.478f * (float)Fs * (float)Fs);
+            if (Rs > 0.f)
+                s_quQ = (1 / Rs) * sqrtf(s_quLs / s_quCs);
         }
     }
-    QuartzSel = 3;
+    s_quWhat = "";
+    s_quRes = 1;
+}
+
+static void QuGraph(void)
+{ // R / X of the last scan; any touch goes back
+    static const UI_Button_t back = UI_EDGE_BTN(FB_X(0), FB_Y, FB_W, FB_H, "BACK");
+    LCD_FillAll(BackGrColor);
+    DrawGrid(GRAPH_RX);
+    DrawRX(1, 0);
+    UI_DrawButton(&back, 0);
+    LCD_Present();
+    TOUCH_WaitRelease();
+    LCDPoint p;
+    while (!TOUCH_Poll(&p))
+        Sleep(10);
+    TOUCH_WaitRelease();
 }
 
 void Quartz_proc(void)
 {
-    //uint32_t width, vswLog=0;
-    //uint32_t k;
-
-    QuartzSel = 0;
-    if (span == 0)
-        span = BS1000; // +- 500 kHz
-    QuStep = 0;
-    sCalib = 0;
-    freqChg = 0;
-    rqExitSWR = false;
+    s_qb[QB_EXIT] = UI_BarButton(0, "EXIT", UI_NORMAL);
+    s_qb[QB_ACT] = UI_BarButton(1, "CAL", UI_PRIMARY);
+    s_qb[QB_ACT].x -= 50; // wide enough for MEASURE in the big font
+    s_qb[QB_ACT].w += 50;
+    s_qb[QB_FREQ] = (UI_Button_t){.x = UI_W - UI_M - 96, .y = UI_TOP + 6, .w = 86, .h = 32, .label = "FREQ", .flags = UI_F_CENTER};
+    s_qb[QB_GRAPH] = (UI_Button_t){.x = UI_W - UI_M - 190, .y = UI_TOP + 6, .w = 86, .h = 32, .label = "GRAPH", .flags = UI_F_CENTER};
+    s_quCal = s_quRes = s_quExit = 0;
+    s_quWhat = "";
     SetColours();
-    LCD_FillAll(BackGrColor);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 150, 10, "Quartz Data ");
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 180, "Step 1: Enter the expected frequency");
-    Sleep(1000);
-    while (TOUCH_IsPressed())
-        ;
-    fxs = CFG_GetParam(CFG_PARAM_MEAS_F);
-    fxkHzs = fxs / 1000;
-    ShowFr(3);
-    TEXTBOX_InitContext(&Quartz_ctx);
-    TEXTBOX_Append(&Quartz_ctx, (TEXTBOX_t *)tb_menuQuartz);
-    TEXTBOX_DrawContext(&Quartz_ctx);
-    while (TOUCH_IsPressed())
-        ;
-
-    for (;;)
+    TOUCH_WaitRelease();
+    QuDraw();
+    while (!s_quExit)
     {
-        if (TOUCH_Poll(&pt))
+        const int b = UI_HitTest(s_qb, QB_N);
+        if (b == QB_EXIT)
+            break;
+        if (b == QB_FREQ)
         {
-            if (pt.x < 70 && pt.y > 230)
+            fxkHzs = CFG_GetParam(CFG_PARAM_MEAS_F) / 1000;
+            BANDSPAN bs = BS1000;
+            if (PanFreqWindow(&fxkHzs, &bs, false))
             {
-                TRACK_Beep(1);
-                return;
-            }
-            if (QuartzSel == 0)
-            {
-                if (TEXTBOX_HitTest(&Quartz_ctx))
-                    ;
-            }
-            if (QuartzSel == 3)
-            {
-                TEXTBOX_InitContext(&Quartz_ctx);
-                TEXTBOX_Append(&Quartz_ctx, (TEXTBOX_t *)tb_menuQuartz);
-                TEXTBOX_DrawContext(&Quartz_ctx);
-                QuartzSel = 0;
-
-                if (TEXTBOX_HitTest(&Quartz_ctx))
-                    QuartzSel = 0;
+                CFG_SetParam(CFG_PARAM_MEAS_F, fxkHzs * 1000);
+                CFG_Flush();
+                s_quCal = s_quRes = 0; // C0 belongs to the old frequency
             }
         }
+        else if (b == QB_ACT)
+        {
+            if (s_quCal)
+                QuMeasure();
+            else
+                QuCalibrate();
+        }
+        else if (b == QB_GRAPH)
+            QuGraph();
+        if (b >= 0 && !s_quExit)
+            QuDraw();
         Sleep(5);
     }
+    GEN_SetMeasurementFreq(0);
+    isMeasured = 0; // values[] hold the quartz scan: the sweep measures again
+    TOUCH_WaitRelease();
 }

@@ -18,6 +18,7 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *******************************************************************************/
 
+#include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <math.h>
@@ -27,7 +28,7 @@
 #include "LCD.h"
 #include "font.h"
 #include "touch.h"
-#include "hit.h"
+#include "ui.h"
 #include "dsp.h"
 #include "gen.h"
 #include "stm32f746xx.h"
@@ -48,8 +49,8 @@
 #include "keyboard.h"
 #include "gpio_control.h"
 
-#define BACK_COLOR LCD_RGB(10, 52, 74)
-#define SELECT_FREQ_COLOR LCD_RGB(255, 127, 39)
+#define BACK_COLOR UI_BG
+#define SELECT_FREQ_COLOR UI_ACC
 #define SELECT_PROTOCOL_COLOR LCD_RGB(255, 30, 30)
 
 #include "audioirq.h"
@@ -65,8 +66,6 @@ static int16_t __attribute__((section(".user_sdram"))) AUDIO_BUFFER_OUT[AUDIO_OU
 
 #define WSPR_TONE_SPACING 1.4648 // ~1.46 Hz
 
-extern void Sleep(uint32_t ms);
-extern void TRACK_Beep(int duration);
 
 extern void JTEncode(void);                       //for JTEncode converted C++ -> C
 extern uint32_t GetInternTime(uint8_t *secondsx); //at mainwind.c
@@ -215,7 +214,8 @@ void SetDefaultFrequency()
 
 #include "crash.h"
 
-void WS_LoadInformation(void)
+// Returns 0 when OK, -1 when there is no SD card
+int WS_LoadInformation(void)
 {
     FRESULT res;
     FIL fo = {0};
@@ -223,7 +223,7 @@ void WS_LoadInformation(void)
     FILINFO finfo;
     res = f_stat(g_ws_fpath, &finfo);
     if (FR_NOT_ENABLED == res || FR_NOT_READY == res)
-        CRASH("No SD card");
+        return -1;
 
     if (FR_OK == res)
     {
@@ -253,6 +253,7 @@ void WS_LoadInformation(void)
     }
 
     SetDefaultFrequency();
+    return 0;
 }
 
 //==============================================================================
@@ -261,12 +262,25 @@ void WS_LoadInformation(void)
 #define INFO_TOP 130
 #define INFO_LINE2 183
 
-//#define TITLE_COLOR LCD_RGB(0, 63, 119)
-#define TITLE_COLOR LCD_RGB(2, 26, 39)
 
 extern uint32_t RTCpresent;
 
 uint8_t PR_Left_Time = 0;
+
+// Panel with a small title, the value is written below it
+static void InfoBox(int x1, int y, int x2, const char *title, LCDColor edge)
+{
+    UI_Box(x1, y + 1, x2 - x1 + 1, 44, UI_BAR, edge, 1);
+    UI_Text(FONT_FRAN, x1 + 8, y + 2, title, edge == UI_EDGE ? UI_SUB : edge);
+}
+
+static void ShowProgress(int percent, const char *txt)
+{
+    LCD_FillRect(LCD_MakePoint(266, INFO_LINE2 + 18), LCD_MakePoint(474, INFO_LINE2 + 40), UI_BAR);
+    LCD_FillRect(LCD_MakePoint(268, INFO_LINE2 + 35), LCD_MakePoint(468, INFO_LINE2 + 39), UI_EDGE);
+    LCD_FillRect(LCD_MakePoint(268, INFO_LINE2 + 35), LCD_MakePoint(268 + percent * 2, INFO_LINE2 + 39), UI_WARN);
+    UI_TextC(FONT_FRAN, 268, INFO_LINE2 + 18, 200, 16, txt, UI_TXT);
+}
 
 static void CheckTime(void)
 {
@@ -288,16 +302,11 @@ static void CheckTime(void)
     tmpMinute1 = nowTime % 100;
     sprintf(text1, "%02ld:%02ld:%02d ", nowTime / 100, nowTime % 100, tmpSecond1);
 
-    //CLEAR Area
-    LCD_FillRect(LCD_MakePoint(260, INFO_LINE2 + 12), LCD_MakePoint(477, INFO_LINE2 + 42), BACK_COLOR); //LCD_BLACK);
-
-    //AUDIO Frequency
-    LCD_FillRect(LCD_MakePoint(258, INFO_LINE2 + 1), LCD_MakePoint(479, INFO_LINE2 + 15), TITLE_COLOR); //LCD_BLACK);
-    LCD_Rectangle(LCD_MakePoint(258, INFO_LINE2 + 1), LCD_MakePoint(478, INFO_LINE2 + 44), TITLE_COLOR);
-    FONT_Write(FONT_FRAN, TextColor, 0, 268, INFO_LINE2, "CURRENT TIME & LEFT TIME");
+    InfoBox(258, INFO_LINE2, 479, "Time", UI_EDGE);
+    UI_Text(FONT_FRAN, 416, INFO_LINE2 + 2, "Wait, s", UI_SUB);
 
     //SELECT_FREQ_COLOR
-    FONT_Write(FONT_FRANBIG, TextColor, 0, 261, INFO_LINE2 + 12, text1);
+    UI_Text(FONT_FRANBIG, 266, INFO_LINE2 + 12, text1, UI_TXT);
 
     //Calculate LeftTime for Selected Protocol
     switch (*nowPR)
@@ -340,53 +349,47 @@ static void CheckTime(void)
     //Trigger
     sprintf(text1, "%03d ", PR_Left_Time);
 
-    FONT_Write_RightAlign(FONT_FRANBIG, TextColor, 0, 261, INFO_LINE2 + 12, 477, text1);
+    FONT_Write_RightAlign(FONT_FRANBIG, UI_ACC, 0, 261, INFO_LINE2 + 12, 475, text1);
 }
 
 void SetWSStatus()
 {
     //TOP MENU
     //On-Air Marked
-    int32_t OnAirBackColor;
-    int32_t OnAirForeColor;
+    LCDColor OnAirBackColor;
+    LCDColor OnAirForeColor;
     char str[10] = "";
 
     if (NowStatus == WS_ST_NONE)
     {
-        OnAirBackColor = LCD_BLUE;
-        OnAirForeColor = LCD_WHITE;
+        OnAirBackColor = UI_BAR;
+        OnAirForeColor = UI_GOOD;
         sprintf(str, "Ready");
     }
     else if (NowStatus == WS_ST_READY)
     {
-        OnAirBackColor = LCD_RGB(255, 102, 102);
-        OnAirForeColor = LCD_WHITE;
+        OnAirBackColor = UI_BAR;
+        OnAirForeColor = UI_ACC;
         sprintf(str, "Wait...");
     }
     else
     {
-        OnAirBackColor = LCD_RED;
-        OnAirForeColor = LCD_WHITE;
+        OnAirBackColor = UI_WARN;
+        OnAirForeColor = UI_TXT;
         sprintf(str, "On air");
     }
 
-    LCD_FillRect(LCD_MakePoint(0, TOP_MENU_TOP), LCD_MakePoint(77, TOP_MENU_TOP + 32), OnAirBackColor); //LCD_BLACK);
-    FONT_Write(FONT_FRANBIG, OnAirForeColor, 0, 4, TOP_MENU_TOP, str);
+    UI_Box(0, 1, 78, 35, OnAirBackColor, OnAirForeColor, 1);
+    UI_TextC(FONT_GetStrPixelWidth(FONT_FRANBIG, str) > 70 ? FONT_FRAN : FONT_FRANBIG, 0, 1, 78, 35, str, OnAirForeColor);
 }
 
 //Show AF Frequency
 void UpdateAFFreq(void)
 {
     char str[10] = "";
-    //Clear
-    LCD_FillRect(LCD_MakePoint(128, INFO_LINE2 + 1), LCD_MakePoint(255, INFO_LINE2 + 43), BACK_COLOR);
-
-    //AUDIO Frequency
-    LCD_FillRect(LCD_MakePoint(128, INFO_LINE2 + 1), LCD_MakePoint(255, INFO_LINE2 + 15), TITLE_COLOR);
-    LCD_Rectangle(LCD_MakePoint(128, INFO_LINE2 + 1), LCD_MakePoint(254, INFO_LINE2 + 44), TITLE_COLOR);
-    FONT_Write(FONT_FRAN, TextColor, 0, 138, INFO_LINE2, "AF Freq");
+    InfoBox(128, INFO_LINE2, 255, "AF frequency, Hz", UI_EDGE);
     sprintf(str, "%d", 1500 + *wsAUDIOFreq);
-    FONT_Write_RightAlign(FONT_FRANBIG, SELECT_FREQ_COLOR, 0, 128, INFO_LINE2 + 12, 250, str);
+    FONT_Write_RightAlign(FONT_FRANBIG, UI_TXT, 0, 128, INFO_LINE2 + 12, 250, str);
 }
 
 static void DrawWSInformation(void)
@@ -400,21 +403,21 @@ static void DrawWSInformation(void)
     uint32_t freqHz = tempFreq % 1000;
 
     //Clear Frequency Window
-    LCD_FillRect(LCD_MakePoint(4, 42), LCD_MakePoint(479, 90), BACK_COLOR);
+    UI_Box(0, 38, 480, 54, UI_BAR, UI_EDGE, 1);
 
     if (*nowBandIndex == BAND_MAX_INDEX)
     {
-        uint32_t fore_freq_color = LCD_RED;
+        uint32_t fore_freq_color = UI_ACC;
         //Display Inforamtion for Via Transceiver Mode
         if (*nowPR == PR_WSPR)
             sprintf(str, "Transmit via Transceiver/Use Phone Port");
         else
         {
             sprintf(str, "Available in WSPR mode only");
-            fore_freq_color = LCD_GRAY;
+            fore_freq_color = UI_SUB;
         }
 
-        FONT_Write(FONT_FRANBIG, fore_freq_color, BACK_COLOR, 4, 45, str);
+        UI_TextC(FONT_GetStrPixelWidth(FONT_FRANBIG, str) > 470 ? FONT_FRAN : FONT_FRANBIG, 0, 38, 480, 54, str, fore_freq_color);
     }
     else
     {
@@ -422,16 +425,11 @@ static void DrawWSInformation(void)
         sprintf(str, "%lu.%03lu.%03lu ", freqMhs, freqKhz, freqHz);
 
         //DISPLAY Result of Measure
-        FONT_Write_RightAlign(FONT_BDIGITS, LCD_WHITE, BACK_COLOR, 4, 42, 475, str);
+        FONT_Write_RightAlign(FONT_BDIGITS, UI_TXT, UI_BAR, 4, 42, 470, str);
     }
 
-    LCD_HLine(LCD_MakePoint(1, 36), 479, LCD_BLACK);
-    LCD_VLine(LCD_MakePoint(1, 36), 57, LCD_BLACK);
-    LCD_HLine(LCD_MakePoint(1, 92), 479, LCD_WHITE);
-    LCD_VLine(LCD_MakePoint(479, 36), 57, LCD_WHITE);
-
-    LCD_FillRect(LCD_MakePoint(0, FREQ_MENU_TOP), LCD_MakePoint(77, FREQ_MENU_TOP + 32), LCD_BLUE); //LCD_BLACK);
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, 0, 4, FREQ_MENU_TOP, BAND_NAME[*nowBandIndex]);
+    UI_Box(0, FREQ_MENU_TOP + 1, 78, 35, UI_BAR, UI_EDGE, 1);
+    UI_TextC(FONT_FRANBIG, 0, FREQ_MENU_TOP + 1, 78, 35, BAND_NAME[*nowBandIndex], UI_TXT);
 
     SetWSStatus();
 
@@ -442,36 +440,26 @@ static void DrawWSInformation(void)
     {
         //WSPR : Callsign, Location, dBm
         //wsCallSign
-        LCD_FillRect(LCD_MakePoint(1, INFO_TOP + 1), LCD_MakePoint(255, INFO_TOP + 15), TITLE_COLOR); //LCD_BLACK);
-        LCD_Rectangle(LCD_MakePoint(1, INFO_TOP + 1), LCD_MakePoint(254, INFO_TOP + 44), TITLE_COLOR);
-        FONT_Write(FONT_FRAN, TextColor, 0, 14, INFO_TOP, "CALL SIGN ('_' Converted to '/')");
-        FONT_Write(FONT_FRANBIG, TextColor, 0, 7, INFO_TOP + 12, wsCallSign);
+        InfoBox(0, INFO_TOP, 255, "Call sign ('_' is sent as '/')", UI_EDGE);
+        FONT_Write(FONT_FRANBIG, UI_TXT, 0, 7, INFO_TOP + 12, wsCallSign);
 
-        LCD_FillRect(LCD_MakePoint(258, INFO_TOP + 1), LCD_MakePoint(397, INFO_TOP + 15), TITLE_COLOR); //LCD_BLACK);
-        LCD_Rectangle(LCD_MakePoint(258, INFO_TOP + 1), LCD_MakePoint(396, INFO_TOP + 44), TITLE_COLOR);
-        FONT_Write(FONT_FRAN, TextColor, 0, 268, INFO_TOP, "LOCATION");
-        FONT_Write(FONT_FRANBIG, TextColor, 0, 261, INFO_TOP + 12, wsLocation);
+        InfoBox(258, INFO_TOP, 397, "Location", UI_EDGE);
+        FONT_Write(FONT_FRANBIG, UI_TXT, 0, 261, INFO_TOP + 12, wsLocation);
 
-        LCD_FillRect(LCD_MakePoint(400, INFO_TOP + 1), LCD_MakePoint(479, INFO_TOP + 15), TITLE_COLOR); //LCD_BLACK);
-        LCD_Rectangle(LCD_MakePoint(400, INFO_TOP + 1), LCD_MakePoint(478, INFO_TOP + 44), TITLE_COLOR);
-        FONT_Write(FONT_FRAN, TextColor, 0, 410, INFO_TOP, "dBm");
+        InfoBox(400, INFO_TOP, 479, "dBm", UI_EDGE);
         sprintf(str, "%d", wsDBM);
-        FONT_Write(FONT_FRANBIG, TextColor, 0, 403, INFO_TOP + 12, str);
+        FONT_Write(FONT_FRANBIG, UI_TXT, 0, 403, INFO_TOP + 12, str);
     }
     else
     {
-        LCD_FillRect(LCD_MakePoint(1, INFO_TOP + 1), LCD_MakePoint(479, INFO_TOP + 15), TITLE_COLOR); //LCD_BLACK);
-        LCD_Rectangle(LCD_MakePoint(1, INFO_TOP + 1), LCD_MakePoint(478, INFO_TOP + 44), TITLE_COLOR);
-        FONT_Write(FONT_FRAN, TextColor, 0, 14, INFO_TOP, "TEXT MESSAGE for FT8, JT65, JT9");
-        FONT_Write(FONT_FRANBIG, TextColor, 0, 7, INFO_TOP + 12, wsMessage);
+        InfoBox(0, INFO_TOP, 479, "Text message for FT8, FT4, JT65, JT9", UI_EDGE);
+        FONT_Write(FONT_FRANBIG, UI_TXT, 0, 7, INFO_TOP + 12, wsMessage);
     }
 
     //TX POWER
-    LCD_FillRect(LCD_MakePoint(1, INFO_LINE2 + 1), LCD_MakePoint(125, INFO_LINE2 + 15), TITLE_COLOR); //LCD_BLACK);
-    LCD_Rectangle(LCD_MakePoint(1, INFO_LINE2 + 1), LCD_MakePoint(124, INFO_LINE2 + 44), TITLE_COLOR);
-    FONT_Write(FONT_FRAN, TextColor, 0, 14, INFO_LINE2, "TX Power(Port)");
+    InfoBox(0, INFO_LINE2, 125, "TX power (port)", UI_EDGE);
     sprintf(str, "[S%d] %dmA", ((*wsTXPower & 0x10) == 0x10 ? 1 : 2), (*wsTXPower & 0x0F));
-    FONT_Write(FONT_FRANBIG, TextColor, 0, 7, INFO_LINE2 + 12, str);
+    FONT_Write(FONT_FRANBIG, UI_TXT, 0, 7, INFO_LINE2 + 12, str);
 
     UpdateAFFreq();
 
@@ -482,59 +470,33 @@ uint8_t isContinuousTX = 0;
 
 void wsMenuDraw(void)
 {
-    //uint32_t LCSaveColor = TextColor;
+    static const char *const txt[wsMenus_Length] = {
+        "EXIT", "SAVE CFG", "CONTINUOUS", "SEND NOW", "SEND RTC",
+        "BAND -", "BAND +", "AF -10", "AF +10",
+        "WSPR", "FT8", "FT4", "JT65"};
 
-    //Bottom Menu
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_EXIT][BUTTON_LEFT], wsMenus[MENU_EXIT][BUTTON_TOP]), imgbtn_home2, imgbtn_home2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_SAVECONFIG][BUTTON_LEFT], wsMenus[MENU_SAVECONFIG][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_SETCONTINUE][BUTTON_LEFT], wsMenus[MENU_SETCONTINUE][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_MSEND][BUTTON_LEFT], wsMenus[MENU_MSEND][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_RTCSEND][BUTTON_LEFT], wsMenus[MENU_RTCSEND][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-
-    //Draw Text on Empty Button
-    FONT_Write(FONT_FRAN, TextColor, 0, wsMenus[MENU_SAVECONFIG][BUTTON_LEFT] + 10, wsMenus[MENU_SAVECONFIG][BUTTON_TOP] + 10, "Save Config");
-    //FONT_Write(FONT_FRAN, TextColor, 0, wsMenus[MENU_SETCONTINUE][BUTTON_LEFT] + 10, wsMenus[MENU_SETCONTINUE][BUTTON_TOP] + 10, isContinuousTX ? "Continuous TX" : "Once TX");
-    //FONT_Write(FONT_FRAN, isContinuousTX ? LCD_BLUE : TextColor, 0, wsMenus[MENU_SETCONTINUE][BUTTON_LEFT] + 10, wsMenus[MENU_SETCONTINUE][BUTTON_TOP] + 10, "Continuous TX");
-    FONT_Write(FONT_FRAN, TextColor, 0, wsMenus[MENU_SETCONTINUE][BUTTON_LEFT] + 20, wsMenus[MENU_SETCONTINUE][BUTTON_TOP] + 10, "Continuous TX");
-    LCD_FillRect(LCD_MakePoint(wsMenus[MENU_SETCONTINUE][BUTTON_LEFT] + 5, wsMenus[MENU_SETCONTINUE][BUTTON_TOP] + 8),
-                 LCD_MakePoint(wsMenus[MENU_SETCONTINUE][BUTTON_LEFT] + 15, wsMenus[MENU_SETCONTINUE][BUTTON_TOP] + 27), isContinuousTX ? LCD_BLUE : LCD_RGB(50, 50, 50));
-
-    FONT_Write(FONT_FRAN, SELECT_FREQ_COLOR, 0, wsMenus[MENU_MSEND][BUTTON_LEFT] + 10, wsMenus[MENU_MSEND][BUTTON_TOP] + 10, "Manual Send");
-    FONT_Write(FONT_FRAN, SELECT_FREQ_COLOR, 0, wsMenus[MENU_RTCSEND][BUTTON_LEFT] + 10, wsMenus[MENU_RTCSEND][BUTTON_TOP] + 10, "RTC Send");
-
-    //Freq Menu
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_BANDDOWN][BUTTON_LEFT], wsMenus[MENU_BANDDOWN][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_BANDUP][BUTTON_LEFT], wsMenus[MENU_BANDUP][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_AFFREQDOWN][BUTTON_LEFT], wsMenus[MENU_AFFREQDOWN][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_AFFREQUP][BUTTON_LEFT], wsMenus[MENU_AFFREQUP][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    FONT_Write(FONT_FRAN, TextColor, 0, wsMenus[MENU_BANDDOWN][BUTTON_LEFT] + 10, wsMenus[MENU_BANDDOWN][BUTTON_TOP] + 10, "Prior Band");
-    FONT_Write(FONT_FRAN, TextColor, 0, wsMenus[MENU_BANDUP][BUTTON_LEFT] + 10, wsMenus[MENU_BANDUP][BUTTON_TOP] + 10, "Next Band");
-    FONT_Write(FONT_FRAN, TextColor, 0, wsMenus[MENU_AFFREQDOWN][BUTTON_LEFT] + 10, wsMenus[MENU_AFFREQDOWN][BUTTON_TOP] + 10, "AF -10Hz");
-    FONT_Write(FONT_FRAN, TextColor, 0, wsMenus[MENU_AFFREQUP][BUTTON_LEFT] + 10, wsMenus[MENU_AFFREQUP][BUTTON_TOP] + 10, "AF +10Hz");
-
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_TOP1][BUTTON_LEFT], wsMenus[MENU_TOP1][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_TOP2][BUTTON_LEFT], wsMenus[MENU_TOP2][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_TOP3][BUTTON_LEFT], wsMenus[MENU_TOP3][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_TOP4][BUTTON_LEFT], wsMenus[MENU_TOP4][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-
-    FONT_Write(FONT_FRANBIG, (*nowPR == PR_WSPR ? SELECT_PROTOCOL_COLOR : TextColor), 0, wsMenus[MENU_TOP1][BUTTON_LEFT] + 10, wsMenus[MENU_TOP1][BUTTON_TOP] + 0, "WSPR");
-    FONT_Write(FONT_FRANBIG, (*nowPR == PR_FT8 ? SELECT_PROTOCOL_COLOR : TextColor), 0, wsMenus[MENU_TOP2][BUTTON_LEFT] + 10, wsMenus[MENU_TOP2][BUTTON_TOP] + 0, "FT8");
-
-    //Changed / Version 0.07,  Merge JT65 and JT9 buttons, Added FT4
-    FONT_Write(FONT_FRANBIG, (*nowPR == PR_FT4 ? SELECT_PROTOCOL_COLOR : TextColor), 0, wsMenus[MENU_TOP3][BUTTON_LEFT] + 10, wsMenus[MENU_TOP3][BUTTON_TOP] + 0, "FT4");
-    FONT_Write(FONT_FRANBIG, (*nowPR == PR_JT65 || *nowPR == PR_JT9 ? SELECT_PROTOCOL_COLOR : TextColor), 0, wsMenus[MENU_TOP4][BUTTON_LEFT] + 10, wsMenus[MENU_TOP4][BUTTON_TOP] + 0, *nowPR == PR_JT9 ? "JT9" : "JT65");
-
-    /*
-    FONT_Write(FONT_FRANBIG, (*nowPR == PR_JT65 ? SELECT_PROTOCOL_COLOR : TextColor), 0, wsMenus[MENU_TOP3][BUTTON_LEFT] + 10, wsMenus[MENU_TOP3][BUTTON_TOP] + 0, "JT65");
-    FONT_Write(FONT_FRANBIG, (*nowPR == PR_JT9 ? SELECT_PROTOCOL_COLOR : TextColor), 0, wsMenus[MENU_TOP4][BUTTON_LEFT] + 10, wsMenus[MENU_TOP4][BUTTON_TOP] + 0, "JT9");
-    */
-
-    //LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_TOP5 ][BUTTON_LEFT], wsMenus[MENU_TOP5 ][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    //LCD_DrawBitmap(LCD_MakePoint(wsMenus[MENU_TOP6 ][BUTTON_LEFT], wsMenus[MENU_TOP6 ][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-
-    //#define SAVED_COLOR LCD_BLUE
-    //#define WORK_COLOR  LCD_YELLOW
-    //#define WORKED_COLOR  LCD_RED
+    for (int i = 0; i < wsMenus_Length; i++)
+    {
+        const char *label = txt[i];
+        int on = 0;
+        if (i == MENU_SETCONTINUE)
+            on = isContinuousTX;
+        else if (i == MENU_RTCSEND)
+            on = (NowStatus == WS_ST_READY);
+        else if (i == MENU_TOP1)
+            on = (*nowPR == PR_WSPR);
+        else if (i == MENU_TOP2)
+            on = (*nowPR == PR_FT8);
+        else if (i == MENU_TOP3)
+            on = (*nowPR == PR_FT4);
+        else if (i == MENU_TOP4)
+        { // JT65 and JT9 share one button
+            on = (*nowPR == PR_JT65 || *nowPR == PR_JT9);
+            if (*nowPR == PR_JT9)
+                label = "JT9";
+        }
+        UI_AreaButton(wsMenus[i], label, on ? UI_PRIMARY : UI_NORMAL);
+    }
 }
 
 LCDPoint pt;
@@ -581,42 +543,6 @@ uint8_t wsUserStop = 0;
 #define FT8_SYMBOL_COUNT 79
 #define FT4_SYMBOL_COUNT 103
 
-//Not use , prevent flicking, reduce used stack
-/*
-int DrawSendingRateAndCheckStop(int progressPercent, int showProgress)
-{
-    char textPercent[7];
-
-    //Progress Draw
-    if (showProgress)
-    {
-        sprintf(textPercent, "%d%%", progressPercent);
-        LCD_FillRect(LCD_MakePoint(261, INFO_LINE2 + 20), LCD_MakePoint(477, INFO_LINE2 + 40), BACK_COLOR); //LCD_BLACK);
-        LCD_FillRect(LCD_MakePoint(268, INFO_LINE2 + 20), LCD_MakePoint(268 + progressPercent * 2, INFO_LINE2 + 40), LCD_BLUE); //LCD_BLACK);
-        FONT_Write(FONT_FRANBIG, TextColor, 0, 340, INFO_LINE2 + 12, textPercent);
-    }
-    else
-    {
-        //Percent Draw
-        //FONT_Write(FONT_FRANBIG, TextColor, BACK_COLOR, 400, INFO_LINE2 + 12, textPercent);
-    }
-    //LCD_FillRect(LCD_MakePoint(268, INFO_LINE2 + 25), LCD_MakePoint(268 + progressPercent, INFO_LINE2 + 30), LCD_BLUE); //LCD_BLACK);
-
-
-    if (TOUCH_Poll(&pt))
-    {
-        if ((pt.y > wsMenus[MENU_MSEND][BUTTON_TOP]) && (pt.x > wsMenus[MENU_MSEND][BUTTON_LEFT]))
-        {
-            TRACK_Beep(1);
-            //while(TOUCH_IsPressed());
-            wsUserStop = 1;
-            return 1;
-        }
-    }
-
-    return 0;
-}
-*/
 
 void CreateSineWave(double freq1, int16_t *buff, int buffLength)
 {
@@ -730,7 +656,7 @@ HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply)
     if (*nowBandIndex == BAND_MAX_INDEX)
     {
         //Via Transceiver using Audio Chip
-        //uint32_t fore_freq_color = LCD_RED;
+        //uint32_t fore_freq_color = UI_ACC;
         //Display Inforamtion for Via Transceiver Mode
         if (*nowPR == PR_WSPR)
         {
@@ -789,8 +715,8 @@ HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply)
     }
 
     //Button Text Change
-    FONT_Write(FONT_FRAN, LCD_RED, LCD_RGB(87, 87, 87), wsMenus[MENU_MSEND][BUTTON_LEFT] + 10, wsMenus[MENU_MSEND][BUTTON_TOP] + 10, "  STOP TX   ");
-    FONT_Write(FONT_FRAN, LCD_RED, LCD_RGB(87, 87, 87), wsMenus[MENU_RTCSEND][BUTTON_LEFT] + 10, wsMenus[MENU_RTCSEND][BUTTON_TOP] + 10, "   STOP TX   ");
+    UI_AreaButton(wsMenus[MENU_MSEND], "STOP TX", UI_PRIMARY);
+    UI_AreaButton(wsMenus[MENU_RTCSEND], "STOP TX", UI_PRIMARY);
 
     wsUserStop = 0;
 
@@ -798,15 +724,12 @@ HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply)
     {
         //Draw Progress Window
         //Title Draw
-        LCD_FillRect(LCD_MakePoint(258, INFO_LINE2 + 1), LCD_MakePoint(479, INFO_LINE2 + 43), BACK_COLOR); //LCD_BLACK);
-        LCD_Rectangle(LCD_MakePoint(258, INFO_LINE2 + 1), LCD_MakePoint(478, INFO_LINE2 + 44), LCD_RED);
-
-        FONT_Write(FONT_FRANBIG, LCD_RED, 0, 270, INFO_LINE2 + 12, "VIA TRANSCEIVER");
+        InfoBox(258, INFO_LINE2, 479, "Transmitting via transceiver", UI_WARN);
 
         //Text Progress for prevent flicking
         //LCD_FillRect(LCD_MakePoint(261, INFO_LINE2 + 20), LCD_MakePoint(477, INFO_LINE2 + 40), BACK_COLOR); //LCD_BLACK);
         //LCD_FillRect(LCD_MakePoint(268, INFO_LINE2 + 20), LCD_MakePoint(268 + progressPercent * 2, INFO_LINE2 + 40), LCD_BLUE); //LCD_BLACK);
-        //FONT_Write(FONT_FRANBIG, TextColor, 0, 340, INFO_LINE2 + 12, textPercent);
+        //FONT_Write(FONT_FRANBIG, UI_TXT, 0, 340, INFO_LINE2 + 12, textPercent);
 
         //Via Transceiver using Audio Chip
         nowStep = 0;
@@ -833,9 +756,7 @@ HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply)
             //if (DrawSendingRateAndCheckStop(progressPercent, 0) || nowStep >= 163)
             //Not use function
             sprintf(textPercent, "%d%%", progressPercent);
-            LCD_FillRect(LCD_MakePoint(261, INFO_LINE2 + 20), LCD_MakePoint(477, INFO_LINE2 + 40), BACK_COLOR);                     //LCD_BLACK);
-            LCD_FillRect(LCD_MakePoint(268, INFO_LINE2 + 20), LCD_MakePoint(268 + progressPercent * 2, INFO_LINE2 + 40), LCD_BLUE); //LCD_BLACK);
-            FONT_Write(FONT_FRANBIG, TextColor, 0, 340, INFO_LINE2 + 12, textPercent);
+            ShowProgress(progressPercent, textPercent);
 
             if (TOUCH_Poll(&pt))
             {
@@ -857,9 +778,7 @@ HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply)
     else
     {
         //Via Transceiver using Si5351 HS Library
-        LCD_FillRect(LCD_MakePoint(258, INFO_LINE2 + 1), LCD_MakePoint(479, INFO_LINE2 + 15), LCD_RED); //LCD_BLACK);
-        LCD_Rectangle(LCD_MakePoint(258, INFO_LINE2 + 1), LCD_MakePoint(478, INFO_LINE2 + 44), LCD_RED);
-        FONT_Write(FONT_FRAN, TextColor, 0, 268, INFO_LINE2, "Transmission status");
+        InfoBox(258, INFO_LINE2, 479, "Transmitting", UI_WARN);
 
         for (int i = 0; i < symbol_count; i++)
         {
@@ -880,9 +799,7 @@ HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply)
             //    break;
             //Not use function
             sprintf(textPercent, "%d%%", progressPercent);
-            LCD_FillRect(LCD_MakePoint(261, INFO_LINE2 + 20), LCD_MakePoint(477, INFO_LINE2 + 40), BACK_COLOR);                     //LCD_BLACK);
-            LCD_FillRect(LCD_MakePoint(268, INFO_LINE2 + 20), LCD_MakePoint(268 + progressPercent * 2, INFO_LINE2 + 40), LCD_BLUE); //LCD_BLACK);
-            FONT_Write(FONT_FRANBIG, TextColor, 0, 340, INFO_LINE2 + 12, textPercent);
+            ShowProgress(progressPercent, textPercent);
 
             if (TOUCH_Poll(&pt))
             {
@@ -906,7 +823,7 @@ HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply)
         HS_SetClockEnabled(tx_output_Port, HS_FALSE, HS_TRUE);
     }
 
-    //while(TOUCH_IsPressed());
+    //TOUCH_WaitRelease();
     //Update Time
     CheckTime();
     SET_PTT(0);
@@ -923,10 +840,14 @@ void WeakSignal_Proc(void)
     LCD_FillAll(BACK_COLOR);
     LCD_ShowActiveLayerOnly();
 
-    WS_LoadInformation();
+    if (WS_LoadInformation() != 0)
+    {
+        WARNING_HOME("No SD card", "WSPR / FT8 needs the SD card for its settings.\n"
+                                   "Insert the card and restart the analyzer.");
+        return;
+    }
 
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
 
     uint32_t si5351_XTAL_FREQ = (uint32_t)((int)CFG_GetParam(CFG_PARAM_SI5351_XTAL_FREQ) + (int)CFG_GetParam(CFG_PARAM_SI5351_CORR));
     HS_SI5351_Init(si5351_XTAL_FREQ, (CFG_GetParam(CFG_PARAM_SI5351_CAPS) & 3));
@@ -946,8 +867,7 @@ void WeakSignal_Proc(void)
             if ((pt.y > INFO_TOP && pt.y < INFO_LINE2) || (pt.y > INFO_LINE2 && pt.y < INFO_LINE2 + 35 && pt.x < 125))
             {
                 TRACK_Beep(1);
-                while (TOUCH_IsPressed())
-                    ;
+                TOUCH_WaitRelease();
 
                 //Check Line 1
                 if (pt.y < INFO_LINE2)
@@ -957,7 +877,7 @@ void WeakSignal_Proc(void)
                         if (pt.x < 255)
                         {
                             ClearTmpBuffer();
-                            if (KeyboardWindow(wsKeyboardTmp, 20, "Call Sign(_=/)"))
+                            if (KeyboardWindow(wsKeyboardTmp, 10, "Call sign (_ = /)"))
                             {
                                 for (int i = 0; i < 20; i++)
                                 {
@@ -971,7 +891,7 @@ void WeakSignal_Proc(void)
                         else if (pt.x < 397) //LOCATION
                         {
                             ClearTmpBuffer();
-                            if (KeyboardWindow(wsKeyboardTmp, 20, "Enter Your Location"))
+                            if (KeyboardWindow(wsKeyboardTmp, 7, "Your location"))
                             {
                                 TmpBuffToBuff(wsLocation, 7);
                             }
@@ -979,7 +899,7 @@ void WeakSignal_Proc(void)
                         else //DB
                         {
                             ClearTmpBuffer();
-                            if (KeyboardWindow(wsKeyboardTmp, 20, "dBm (only Numeric)"))
+                            if (KeyboardWindow(wsKeyboardTmp, 5, "Power, dBm"))
                             {
                                 //Check Validataion
                                 TmpBuffToBuff(wsDBMStr, 5);
@@ -991,7 +911,7 @@ void WeakSignal_Proc(void)
                     { //FT8, JT65, JT9
 
                         ClearTmpBuffer();
-                        if (KeyboardWindow(wsKeyboardTmp, 20, "Message for FT8, JT"))
+                        if (KeyboardWindow(wsKeyboardTmp, 20, "Text message"))
                         {
                             TmpBuffToBuff(wsMessage, 20);
                         }
@@ -1011,6 +931,8 @@ void WeakSignal_Proc(void)
             }
 
             int touchIndex = GetTouchIndex(pt, wsMenus, wsMenus_Length);
+            if (touchIndex != MENU_AFFREQDOWN && touchIndex != MENU_AFFREQUP)
+                touchIndex = UI_AreaTouch(pt, wsMenus, wsMenus_Length); // with press feedback
 
             //Play Beep
             if (touchIndex != -1)
@@ -1027,8 +949,7 @@ void WeakSignal_Proc(void)
                 }
                 else
                 {
-                    while (TOUCH_IsPressed())
-                        ;
+                    TOUCH_WaitRelease();
                 }
             }
 
@@ -1054,8 +975,7 @@ void WeakSignal_Proc(void)
                 NowStatus = WS_ST_NONE;
                 SetWSStatus();
 
-                while (TOUCH_IsPressed())
-                    ;
+                TOUCH_WaitRelease();
             }
             else if (touchIndex == MENU_RTCSEND)
             {
@@ -1124,8 +1044,7 @@ void WeakSignal_Proc(void)
                 SetWSStatus();
                 wsMenuDraw();
 
-                while (TOUCH_IsPressed())
-                    ;
+                TOUCH_WaitRelease();
             }
         }
     } //end of for

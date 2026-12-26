@@ -9,7 +9,6 @@
 #define GENERATOR_H_
 
 void GENERATOR_Window_Proc(void);
-int testGen(void);
 
 extern void FDecr(uint32_t step);
 extern void FIncr(uint32_t step);

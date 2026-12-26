@@ -6,6 +6,8 @@
  */
 
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <complex.h>
 #include "arm_math.h"
@@ -21,10 +23,9 @@
 #include "stm32746g_discovery_lcd.h"
 #include "screenshot.h"
 #include "tdr.h"
-#include "hit.h"
-#include "sdram_heap.h"
+#include "ui.h"
+#include "main.h"
 
-extern void Sleep(uint32_t);
 
 #define NUMTDRSAMPLES 512
 //#define NUMTDRSAMPLES 256
@@ -94,53 +95,45 @@ static const float halfKBDwnd[] =
 static const float KBD_td_factor = 1.571921; //1.43502708f; //Factor for the above window to normalize time-domain cumulative power to 1.0
 
 static float max1, Zmax;
+
+// Z scale (log): 600 Ohm at the top of the graph, 10 Ohm above the cursor keys
+#define Z_TOPY (Y0 - 89)
+#define Z_BOTY (Y0 + 12)
+static int TDR_ZY(float z)
+{
+    if (!(z < 600.f))
+        return Z_TOPY;
+    if (!(z > 10.f))
+        return Z_BOTY;
+    return Z_TOPY + (int)lroundf(log10f(600.f / z) * (float)(Z_BOTY - Z_TOPY) / 1.778151f); // log10(60)
+}
 int max_idx;
-//Scan 255 samples from 500 KHz up to 127.5 MHz step 500KHz
-static void TDR_Scan(void)
+
+// Work buffer in SDRAM: the inverse FFT destroys its input
+static float __attribute__((section(".user_sdram"), aligned(8))) td_work[NUMTDRSAMPLES * 2];
+
+static void TDR_DrawGrid(void);
+static void TDR_DrawGraph(void);
+static void TDR_DrawCursor(void);
+static void TDR_DrawCursorText(void);
+
+static int TDR_MaxCount(void)
+{
+    return (TDR_Length == 300) ? NUMTDRSAMPLES : NUMTDRSAMPLES / 2;
+}
+
+// Time domain, step response and Z from freq_domain (bins not measured yet are 0)
+static void TDR_Compute(void)
 {
     float c, d, e, Z0;
-    int i, fstep, maxCount;
+    int i;
+    const int maxCount = TDR_MaxCount();
     Z0 = (float)CFG_GetParam(CFG_PARAM_R0);
-    DSP_Measure(BAND_FMIN, 1, 1, 1); //Fake initial run to let the circuit stabilize
 
-    freq_domain[0] = 0.f + 0.fi; //bin 0 is zero
-    maxCount = NUMTDRSAMPLES / 2;
-
-    if (TDR_Length == 300)
-    {
-        fstep = 250000;
-        maxCount = NUMTDRSAMPLES;
-    }
-    else if (TDR_Length == 150)
-        fstep = 500000;
-    else
-        fstep = 1000000;
-
-    for (i = 1; i < maxCount; i++)
-    {
-        uint32_t freqHz = i * fstep;
-        DSP_Measure(freqHz, 1, 1, CFG_GetParam(CFG_PARAM_PAN_NSCANS));
-        float complex G = OSL_GFromZ(DSP_MeasuredZ(), (float)CFG_GetParam(CFG_PARAM_R0));
-        if (TDR_Length == 300)
-        {
-            if (i % 2 == 0)
-                freq_domain[i] = G * halfKBDwnd[i / 2];
-            else
-                freq_domain[i] = G * (halfKBDwnd[i / 2] + halfKBDwnd[i / 2 - 1]) / 2.0f;
-        }
-        else
-            freq_domain[i] = G * halfKBDwnd[i];
-        LCD_SetPixel(LCD_MakePoint(X0 + i / 2 + 72, 145), LCD_BLUE);
-        LCD_SetPixel(LCD_MakePoint(X0 + i / 2 + 72, 146), LCD_BLUE);
-        LCD_SetPixel(LCD_MakePoint(X0 + i / 2 + 72, 147), LCD_BLUE);
-        LCD_SetPixel(LCD_MakePoint(X0 + i / 2 + 72, 148), LCD_BLUE);
-    }
-    GEN_SetMeasurementFreq(0);
-
-    // Do IRFFT
+    memcpy(td_work, freq_domain, sizeof(float complex) * maxCount);
     arm_rfft_fast_instance_f32 S;
     arm_rfft_fast_init_f32(&S, maxCount * 2);
-    arm_rfft_fast_f32(&S, (float32_t *)freq_domain, time_domain, 1);
+    arm_rfft_fast_f32(&S, td_work, time_domain, 1);
 
     //Time domain data is in rfft_input now
     //Normalize
@@ -200,13 +193,80 @@ static void TDR_Scan(void)
     normFactor = 1.f;
     // normFactor = 1.f / fabs(max1);
     normFactor_SR = 1.f / fabs(max_SR);
+}
+
+// Frame shown while the scan runs: the graph from the bins measured so far
+// (its resolution grows with the scan) and the progress in the header
+static void TDR_DrawScanFrame(int done, int total)
+{
+    LCD_BeginFrame();
+    TDR_DrawGrid();
+    TDR_DrawGraph();
+    FONT_Print(FONT_FRAN, UI_ACC, BackGrColor, 0, 0, "Scanning... %d %%   touch the screen to stop", done * 100 / total);
+    LCD_EndFrame();
+}
+
+// Scan up to 127.5 MHz (or 255 MHz for 300 m); a touch stops it, what is measured so far stays
+static int TDR_Scan(void)
+{
+    int i, fstep;
+    const int maxCount = TDR_MaxCount();
+    int armed = !TOUCH_IsPressed(); // a finger that started the scan must not stop it
+    uint32_t lastDraw = HAL_GetTick();
+
+    memset(freq_domain, 0, sizeof(float complex) * NUMTDRSAMPLES);
+    DSP_Measure(BAND_FMIN, 1, 1, 1); //Fake initial run to let the circuit stabilize
+
+    if (TDR_Length == 300)
+        fstep = 250000;
+    else if (TDR_Length == 150)
+        fstep = 500000;
+    else
+        fstep = 1000000;
+
+    for (i = 1; i < maxCount; i++)
+    {
+        uint32_t freqHz = i * fstep;
+        DSP_Measure(freqHz, 1, 1, CFG_GetParam(CFG_PARAM_PAN_NSCANS));
+        float complex G = OSL_GFromZ(DSP_MeasuredZ(), (float)CFG_GetParam(CFG_PARAM_R0));
+        if (TDR_Length == 300)
+        {
+            if (i % 2 == 0)
+                freq_domain[i] = G * halfKBDwnd[i / 2];
+            else
+                freq_domain[i] = G * (halfKBDwnd[i / 2] + halfKBDwnd[i / 2 - 1]) / 2.0f;
+        }
+        else
+            freq_domain[i] = G * halfKBDwnd[i];
+
+        if (!TOUCH_IsPressed())
+            armed = 1;
+        else if (armed)
+        { // stopped: keep what is measured so far (lower resolution)
+            GEN_SetMeasurementFreq(0);
+            break;
+        }
+        if (HAL_GetTick() - lastDraw >= 120)
+        {
+            TDR_Compute();
+            TDR_DrawScanFrame(i, maxCount);
+            lastDraw = HAL_GetTick();
+        }
+    }
+    GEN_SetMeasurementFreq(0);
+    while (TOUCH_IsPressed()) // the touch that stopped the scan
+        Sleep(5);
+    TDR_Compute();
     TDR_cursorPos = max_idx * MaxTDR_Length / TDR_Length;
+    return 1;
 }
 
 static void TDR_Exit(void)
 {
     rqExit = 1;
 }
+
+static void TDR_DrawButtons(void);
 
 static void TDR_Screenshot(void)
 {
@@ -218,18 +278,20 @@ static void TDR_Screenshot(void)
 
     SCREENSHOT_DeleteOldest();
 
-    LCD_FillRect((LCDPoint){70, 241}, (LCDPoint){479, 271}, BackGrColor);
+    LCD_FillRect((LCDPoint){0, 240}, (LCDPoint){479, 271}, BackGrColor);
     Date_Time_Stamp();
     if (CFG_GetParam(CFG_PARAM_SCREENSHOT_FORMAT))
         SCREENSHOT_SavePNG(fname);
     else
         SCREENSHOT_Save(fname);
+    LCD_FillRect((LCDPoint){0, 240}, (LCDPoint){479, 271}, BackGrColor);
+    TDR_DrawButtons();
 }
 
 static void TDR_DrawCursorText(void)
 {
-    FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, 4, Y0 + 20, "<");
-    FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, 462, Y0 + 20, ">");
+    if (!TDR_isScanned)
+        return; // no data yet
     float val = time_domain[(uint16_t)(TDR_cursorPos * ((float)TDR_Length / (float)MaxTDR_Length))];
     float ns = (float)(TDR_cursorPos) * (2000.f / 512.f) * ((float)TDR_Length / (float)MaxTDR_Length); //2000 ns is the period of 500 kHz scan step, 512 is number of equivalent time domain samples
     if (TDR_Length == 300)
@@ -240,18 +302,19 @@ static void TDR_DrawCursorText(void)
     if (vf < 0.01f || vf > 1.00f)
         vf = 0.66f;
     float lenm = vf * (0.299792458f * ns) * 0.5f;
-    LCD_FillRect(LCD_MakePoint(0, 15), LCD_MakePoint(306, 27), BackGrColor);
-    FONT_Print(FONT_FRAN, TextColor, BackGrColor, 0, 15, "T: %.1f ns, Mag: %.5f  Vf=%.2f      Distance: ",
+    const int th = FONT_GetHeight(FONT_FRAN); // the whole line, descenders (g) included
+    LCD_FillRect(LCD_MakePoint(0, 0), LCD_MakePoint(302, th - 1), BackGrColor);
+    FONT_Print(FONT_FRAN, TextColor, BackGrColor, 0, 0, "T: %.1f ns, Mag: %.5f  Vf=%.2f",
                ns, val, vf);
-    LCD_FillRect(LCD_MakePoint(0, 28), LCD_MakePoint(306, 59), BackGrColor);
+    LCD_FillRect(LCD_MakePoint(0, th), LCD_MakePoint(302, 47), BackGrColor);
     // instead CursorPosition: no. 2
     float Zt = (float)CFG_GetParam(CFG_PARAM_R0) * (1 + step_response[(uint16_t)(2 * (TDR_Length / (float)MaxTDR_Length))]) / (1 - step_response[(uint16_t)(2 * (TDR_Length / (float)MaxTDR_Length))]);
     if (Zt > 2999.f)
         Zt = 2999.f;
     //FONT_Print(FONT_FRAN, LCD_YELLOW, LCD_BLACK, 0, 31, "Z: %.1f   %.5f", Zt, step_response[(uint16_t)(TDR_cursorPos*(TDR_Length/(float)MaxTDR_Length))]);
 
-    FONT_Print(FONT_FRANBIG, LCD_RED, BackGrColor, 0, 28, "Z: %.1f Ohm", Zt);
-    FONT_Print(FONT_FRANBIG, TextColor, BackGrColor, 170, 28, "%.2f m", lenm);
+    FONT_Print(FONT_FRANBIG, LCD_RED, BackGrColor, 0, th + 1, "Z: %.1f Ohm", Zt);
+    FONT_Print(FONT_FRANBIG, TextColor, BackGrColor, 170, th + 1, "%.2f m", lenm);
     LCD_Rectangle(LCD_MakePoint(X0 - 4, Y0 - 90), LCD_MakePoint(X0 + WWIDTH - 1, Y0 + 90), TextColor);
 }
 
@@ -272,38 +335,23 @@ static void TDR_DrawCursor(void)
         p.y++;
     }
 }
-static const int yi[] = {89, 74, 59, 44, 35, 20, 0};
-static const char texti[7][3] = {"600", "300", "150", " 75", " 50", " 25", "Ohm"};
+static const int zlab[] = {600, 300, 150, 75, 50, 25, 10};
 
 static void TDR_DrawGrid(void)
 {
-    int i;
-    char text0[4];
-    text0[3] = 0;
-    LCD_FillRect(LCD_MakePoint(0, Y0 - 90 - 2), LCD_MakePoint(LCD_GetWidth() - 1, Y0 + 90 + 2), BackGrColor);
-    LCD_FillRect(LCD_MakePoint(0, 30), LCD_MakePoint(306, 60), BackGrColor);
+    LCD_FillRect(LCD_MakePoint(0, Y0 - 90 - 8), LCD_MakePoint(LCD_GetWidth() - 1, Y0 + 90 + 2), BackGrColor);
+    LCD_FillRect(LCD_MakePoint(0, 0), LCD_MakePoint(302, Y0 - 90 - 9), BackGrColor);
     LCD_Rectangle(LCD_MakePoint(X0 - 4, Y0 - 90), LCD_MakePoint(X0 + WWIDTH - 1, Y0 + 90), TextColor);
-    LCD_Line(LCD_MakePoint(X0, Y0), LCD_MakePoint(X0 + WWIDTH - 1, Y0), LCD_RGB(80, 80, 80));
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 315, 19, "10m"); // WK
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 355, 19, "50m");
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 391, 19, "150m");
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 438, 19, "300m");
-    if (TDR_Length == 10)
-        FONT_Write(FONT_FRAN, BackGrColor, TextColor, 315, 19, "10m");
-    else if (TDR_Length == 50)
-        FONT_Write(FONT_FRAN, BackGrColor, TextColor, 355, 19, "50m");
-    else if (TDR_Length == 150)
-        FONT_Write(FONT_FRAN, BackGrColor, TextColor, 391, 19, "150m");
-    else
-        FONT_Write(FONT_FRAN, BackGrColor, TextColor, 438, 19, "300m");
-    for (i = 0; i < 7; i++)
+    LCD_Line(LCD_MakePoint(X0, Y0), LCD_MakePoint(X0 + WWIDTH - 1, Y0), LCD_RGB(110, 110, 110)); // magnitude 0
+    TDR_DrawButtons();
+    const int h = FONT_GetHeight(FONT_FRAN);
+    for (int i = 0; i < (int)(sizeof zlab / sizeof zlab[0]); i++)
     {
-        LCD_Line(LCD_MakePoint(X0, Y0 - yi[i]), LCD_MakePoint(X0 + WWIDTH - 1, Y0 - yi[i]), LCD_RGB(80, 80, 80));
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wstringop-truncation"
-        strncpy(text0, texti[i], 3);
-#pragma GCC diagnostic pop
-        FONT_Write(FONT_FRAN, LCD_RED, BackGrColor, X0 + WWIDTH + 2, Y0 - yi[i] - 10, text0);
+        const int y = TDR_ZY((float)zlab[i]);
+        char t[8];
+        LCD_Line(LCD_MakePoint(X0, y), LCD_MakePoint(X0 + WWIDTH - 1, y), LCD_RGB(80, 80, 80));
+        sprintf(t, "%d", zlab[i]);
+        UI_Text(FONT_FRAN, X0 + WWIDTH + 3, y - h / 2, t, LCD_RED); // centre of the label on its line
     }
 }
 
@@ -371,11 +419,7 @@ static void TDR_DrawGraph(void)
         }
         //  z = Y0 - (int32_t)(step_response[i] * normFactor_SR * 90.f);
         //z = Y0 - (int32_t)(log10f(Ztv[i]+1) * 25.88f);//logarithmic scale
-        if (Ztv[i] <= Zmax)
-            z = Y0 - (int32_t)(log10f(Ztv[i]) * 50.f - 49.5f); //logarithmic scale
-        //z = Y0 - (int32_t)((Ztv[i]/Zmax) * 90.f);//linear scale
-        else
-            z = Y0 - 87;
+        z = (uint32_t)TDR_ZY(Ztv[i]); // logarithmic scale
 
         if (0 != i)
         {
@@ -389,8 +433,20 @@ static void TDR_DrawGraph(void)
         lasty = y;
         lastz = z;
     }
-    FONT_Print(FONT_FRAN, TextColor, BackGrColor, 0, Y0 - 90 + 1, "%.3f", 1. / normFactor); // WK
-    FONT_Print(FONT_FRAN, TextColor, BackGrColor, 0, Y0 + 90 - 15, "%.3f", -1. / normFactor);
+    { // centred on the top and the bottom line (the bottom one stays above the buttons)
+        const int h = FONT_GetHeight(FONT_FRAN);
+        int yb = Y0 + 90 - h / 2;
+        if (yb > 239 - h)
+            yb = 239 - h;
+        char t1[24], t2[24];
+        snprintf(t1, sizeof t1, "%g", 1. / normFactor);
+        snprintf(t2, sizeof t2, "%g", -1. / normFactor);
+        // halfway between the screen edge and the graph frame (X0 - 4)
+        const int x1 = (X0 - 4 - FONT_GetStrPixelWidth(FONT_FRAN, t1)) / 2;
+        const int x2 = (X0 - 4 - FONT_GetStrPixelWidth(FONT_FRAN, t2)) / 2;
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, x1, Y0 - 90 - h / 2, t1);
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, x2, yb, t2);
+    }
     //FONT_Print(FONT_FRAN, LCD_RED, BackGrColor, 445, Y0 - 90+1, "%.3f", 1./normFactor_SR);
     //FONT_Print(FONT_FRAN, LCD_RED, BackGrColor, 440, Y0 + 90 - 15, "%.3f", -1./normFactor_SR);
 
@@ -400,20 +456,24 @@ static void TDR_DrawGraph(void)
 
 static void TDR_DoScan(void)
 {
+    if (TDR_Scan())
+        TDR_isScanned = 1;
+    LCD_BeginFrame();
     TDR_DrawGrid();
-    FONT_Write(FONT_FRANBIG, LCD_RED, LCD_BLACK, 180, 100, "  Scanning...  ");
-    TDR_Scan();
-    TDR_isScanned = 1;
-    TDR_DrawGrid();
-    TDR_DrawGraph();
-    TDR_DrawCursor();
-    TDR_DrawCursorText();
+    if (TDR_isScanned)
+    {
+        TDR_DrawGraph();
+        TDR_DrawCursor();
+        TDR_DrawCursorText();
+    }
+    else
+        UI_TextC(FONT_FRAN, X0, Y0 - 50, WWIDTH, 16, "Connect the cable, then tap SCAN", TextColor);
+    LCD_EndFrame();
 }
 
 static void TDR_10m(void)
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     TDR_Length = 10;
     MaxTDR_Length = 75;
@@ -422,8 +482,7 @@ static void TDR_10m(void)
 
 static void TDR_50m(void)
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     TDR_Length = 50;
     MaxTDR_Length = 75;
@@ -432,8 +491,7 @@ static void TDR_50m(void)
 
 static void TDR_155m(void)
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     MaxTDR_Length = 150;
     TDR_Length = 150;
@@ -442,104 +500,72 @@ static void TDR_155m(void)
 
 static void TDR_310m(void)
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     MaxTDR_Length = 300;
     TDR_Length = 300;
     TDR_DoScan();
 }
 
-void ShowVf(void)
-{
-    float vf = (float)Vf / 100.f;
-    FONT_Print(FONT_FRANBIG, TextColor, BackGrColor, 210, 200, "%.2f ", vf);
-}
-
-static void Vf_plus(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(100);
-    if (Vf < 100)
-        Vf++;
-    ShowVf();
-}
-static void Vf_minus(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(100);
-    if (Vf > 2)
-        Vf--;
-    ShowVf();
-}
-
-static void Vf_storePerm(void)
-{
-    CFG_SetParam(CFG_PARAM_TDR_VF, Vf);
-    CFG_Flush();
-    rqExit = 1;
-}
-static void Vf_Exit(void)
-{
-    rqExit = 1;
-}
-
-static const struct HitRect hitVfArr[] =
-    {
-        //        x0,  y0, width, height, callback
-        HITRECT(0, 200, 40, 35, Vf_minus),
-        HITRECT(440, 200, 40, 35, Vf_plus),
-        HITRECT(100, 241, 100, 31, Vf_storePerm),
-        HITRECT(320, 241, 80, 31, Vf_Exit),
-        HITRECT(0, 241, 60, 31, Vf_Exit),
-        HITEND};
-
+// Sub-window: velocity factor
 static void TDR_Vf(void)
 {
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(100);
-    rqExit = 0;
-    Vf = CFG_GetParam(CFG_PARAM_TDR_VF);
+    static const char *const help[2] = {"Use now: valid until the TDR screen is left", "Save: also stored in the configuration"};
+    const int oldVf = Vf;
+    char str[8];
+    UI_Button_t b[5];
+
+    b[0] = UI_BarButton(0, "Cancel", UI_NORMAL);
+    b[1] = UI_BarButton(1, "Save", UI_PRIMARY);
+    b[2] = (UI_Button_t){.x = 60, .y = 72, .w = 90, .h = 64, .label = "-", .flags = UI_F_CENTER, .repeat = 60};
+    b[3] = (UI_Button_t){.x = 330, .y = 72, .w = 90, .h = 64, .label = "+", .flags = UI_F_CENTER, .repeat = 60};
+    b[4] = (UI_Button_t){.x = 160, .y = 152, .w = 160, .h = 44, .label = "Use now", .flags = UI_F_CENTER};
+
+    TOUCH_WaitRelease();
     LCD_Push();
-    LCD_FillAll(LCD_BLACK);
-
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, 40, 10, "Change velocity factor Vf (0...1)");
-    FONT_Write(FONT_FRANBIG, CurvColor, LCD_BLACK, 0, 240, " Exit ");
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, 0, 200, " < ");
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, 450, 200, " > ");
-    FONT_Write(FONT_FRAN, LCD_WHITE, LCD_BLACK, 100, 247, " Store permanent");
-    FONT_Write(FONT_FRAN, LCD_WHITE, LCD_BLACK, 320, 247, " Store volatile");
-    ShowVf();
-    ShowHitRect(hitVfArr);
-    for (;;)
+    UI_Begin("Velocity factor");
+    UI_DrawButtons(b, 5);
+    UI_Text(FONT_FRAN, 60, 214, help[0], UI_SUB);
+    UI_Text(FONT_FRAN, 60, 234, help[1], UI_SUB);
+    for (int redraw = 1;;)
     {
-        LCDPoint pt;
-        if (TOUCH_Poll(&pt))
+        if (redraw)
         {
-            HitTest(hitVfArr, pt.x, pt.y);
-            if (rqExit)
-            {
-                rqExit = 0;
-                LCD_Pop();
-
-                while (TOUCH_IsPressed())
-                    ;
-                TDR_DrawCursorText();
-                Sleep(200);
-                return;
-            }
+            UI_Card(160, 72, 160, 64, 0);
+            sprintf(str, "%.2f", (float)Vf / 100.f);
+            UI_TextC(FONT_FRANBIG, 160, 72, 160, 64, str, UI_TXT);
+            redraw = 0;
+            UI_End(); // the first pass completes the frame, later it only presents
         }
-        Sleep(20);
+        const int i = UI_HitTest(b, 5);
+        if (i == 0)
+            Vf = oldVf;
+        else if (i == 1)
+        {
+            CFG_SetParam(CFG_PARAM_TDR_VF, Vf);
+            CFG_Flush();
+        }
+        else if (i == 2 && Vf > 2)
+        {
+            Vf--;
+            redraw = 1;
+        }
+        else if (i == 3 && Vf < 100)
+        {
+            Vf++;
+            redraw = 1;
+        }
+        if (i == 0 || i == 1 || i == 4)
+            break;
+        Sleep(10);
     }
+    LCD_Pop();
+    TDR_DrawCursorText();
 }
 
 static void TDR_Variant(void)
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     if (variant == 0)
     { // Daylight){
@@ -549,6 +575,8 @@ static void TDR_Variant(void)
     {
         variant = 0;
     }
+    if (!TDR_isScanned)
+        return;
     TDR_DrawGrid();
     TDR_DrawGraph();
     TDR_DrawCursor();
@@ -556,21 +584,38 @@ static void TDR_Variant(void)
     Sleep(500);
 }
 
-static const struct HitRect hitArr[] =
-    {
-        //        x0,  y0, width, height, callback
-        HITRECT(0, 241, 70, 31, TDR_Exit),
-        HITRECT(95, 241, 95, 31, TDR_Vf),
-        HITRECT(210, 241, 80, 31, TDR_Screenshot),
-        HITRECT(320, 241, 80, 31, TDR_DoScan),
-        HITRECT(420, 241, 60, 31, TDR_Variant),
-        HITRECT(308, Y0 - 135, 40, 30, TDR_10m),
-        HITRECT(348, Y0 - 135, 40, 30, TDR_50m),
-        HITRECT(388, Y0 - 135, 46, 30, TDR_155m),
-        HITRECT(434, Y0 - 135, 46, 30, TDR_310m),
-        HITRECT(430, Y0 + 20, 60, 72, TDR_AdvCursor),
-        HITRECT(0, Y0 + 20, 60, 72, TDR_DecrCursor),
-        HITEND};
+#define TDR_NBTN 11
+static UI_Button_t TDR_btn[TDR_NBTN] = {
+    //          x0,  y0, width, height, label
+    UI_AREA_BTN(0, 240, 96, 32, "EXIT"), // five buttons of one size
+    UI_AREA_BTN(96, 240, 96, 32, "SET Vf"),
+    UI_AREA_BTN(192, 240, 96, 32, "SAVE"),
+    UI_AREA_BTN(288, 240, 96, 32, "SCAN"),
+    UI_AREA_BTN(384, 240, 96, 32, "SCALE"),
+    UI_AREA_BTN(304, Y0 - 135, 44, 34, "10m"), // four of one size
+    UI_AREA_BTN(348, Y0 - 135, 44, 34, "50m"),
+    UI_AREA_BTN(392, Y0 - 135, 44, 34, "150m"),
+    UI_AREA_BTN(436, Y0 - 135, 44, 34, "300m"),
+    // cursor keys beside the graph: touch areas larger than the keys drawn
+    {.x = 430, .y = Y0 + 28, .w = 50, .h = 52, .flags = UI_F_HIDDEN},
+    {.x = 0, .y = Y0 + 28, .w = 50, .h = 52, .flags = UI_F_HIDDEN},
+};
+static void (*const TDR_act[TDR_NBTN])(void) = {
+    TDR_Exit, TDR_Vf, TDR_Screenshot, TDR_DoScan, TDR_Variant,
+    TDR_10m, TDR_50m, TDR_155m, TDR_310m, TDR_AdvCursor, TDR_DecrCursor};
+
+static void TDR_DrawButtons(void)
+{
+    static const int lens[4] = {10, 50, 150, 300};
+    static const UI_Button_t cur[2] = {
+        {.x = 0, .y = Y0 + 32, .w = 34, .h = 42, .label = "<", .flags = UI_F_CENTER},
+        {.x = 444, .y = Y0 + 32, .w = 34, .h = 42, .label = ">", .flags = UI_F_CENTER}};
+
+    for (int i = 0; i < 4; i++)
+        TDR_btn[5 + i].style = TDR_Length == lens[i] ? UI_PRIMARY : UI_NORMAL;
+    UI_DrawButtons(TDR_btn, TDR_NBTN);
+    UI_DrawButtons(cur, 2);
+}
 
 void TDR_Proc(void)
 {
@@ -578,59 +623,39 @@ void TDR_Proc(void)
     SetColours();
 
     //Prepare Memory
-    time_domain = (float *)SDRH_malloc(sizeof(float) * NUMTDRSAMPLES * 2);
-    step_response = (float *)SDRH_malloc(sizeof(float) * NUMTDRSAMPLES * 2);
-    Ztv = (float *)SDRH_malloc(sizeof(float) * NUMTDRSAMPLES * 2);
-    freq_domain = (float complex *)SDRH_malloc(sizeof(float complex) * NUMTDRSAMPLES);
+    time_domain = (float *)malloc(sizeof(float) * NUMTDRSAMPLES * 2);
+    step_response = (float *)malloc(sizeof(float) * NUMTDRSAMPLES * 2);
+    Ztv = (float *)malloc(sizeof(float) * NUMTDRSAMPLES * 2);
+    freq_domain = (float complex *)malloc(sizeof(float complex) * NUMTDRSAMPLES);
 
     TDR_cursorChangeCount = 0;
-    BSP_LCD_SelectLayer(1);
-    LCD_FillAll(LCD_BLACK);
-    LCD_ShowActiveLayerOnly();
+    TDR_isScanned = 0; // the buffers are new, there is nothing to show yet
 
-    while (TOUCH_IsPressed())
-        ;
-
-    BSP_LCD_SelectLayer(0);
-    LCD_FillAll(LCD_BLACK);
-    BSP_LCD_SelectLayer(1);
-    LCD_FillAll(LCD_BLACK);
-    LCD_ShowActiveLayerOnly();
-
-    FONT_Write(FONT_FRAN, LCD_PURPLE, LCD_BLACK, 1, 0, "EU1KY AA v." AAVERSION " Time Domain Reflectometer mode");
-    FONT_Write(FONT_FRANBIG, CurvColor, LCD_RGB(0, 0, 0), 0, 240, "  Exit ");
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, 95, 240, " Chg.Vf ");
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, 212, 240, " Save ");
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, 320, 240, " Scan ");
-    FONT_Write(FONT_FRAN, LCD_WHITE, LCD_BLACK, 424, 250, " Variant ");
+    TOUCH_WaitRelease();
+    LCD_FillAll(BackGrColor);
 
     Vf = CFG_GetParam(CFG_PARAM_TDR_VF);
-    ShowHitRect(hitArr);
     TDR_DrawGrid();
-    if (TDR_isScanned)
-    {
-        TDR_DrawGraph();
-        TDR_DrawCursor();
-        TDR_DrawCursorText();
-    }
-
+    UI_TextC(FONT_FRAN, X0, Y0 - 50, WWIDTH, 16, "Connect the cable, then tap SCAN", TextColor);
     for (;;)
     {
         LCDPoint pt;
         if (TOUCH_Poll(&pt))
         {
-            HitTest(hitArr, pt.x, pt.y);
+            const int hit = UI_HitHeld(TDR_btn, TDR_NBTN, pt);
+            if (hit >= 0)
+                TDR_act[hit]();
             if (rqExit)
             {
                 GEN_SetMeasurementFreq(0);
                 Sleep(20);
-                // while(TOUCH_IsPressed());
+                // TOUCH_WaitRelease();
 
                 //Release memory
-                SDRH_free(time_domain);
-                SDRH_free(step_response);
-                SDRH_free(Ztv);
-                SDRH_free(freq_domain);
+                free(time_domain);
+                free(step_response);
+                free(Ztv);
+                free(freq_domain);
 
                 return;
             }

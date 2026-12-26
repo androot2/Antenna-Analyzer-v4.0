@@ -51,7 +51,7 @@ int PrintLine(int X0, int Y0, float k1, float k2, float k3)
     PrintValue(k1, str1);
     PrintValue(k2, str2);
     PrintValue(k3, str3);
-    FONT_Print(FONT_FRAN, LCD_WHITE, LCD_BLACK, X0, Y0, "%8s   %8s   %8s", str1, str2, str3);
+    FONT_Print(FONT_FRAN, TextColor, BackGrColor, X0, Y0, "%8s   %8s   %8s", str1, str2, str3);
     return Y0 + FONT_GetHeight(FONT_FRAN) + 4;
 }
 
@@ -172,7 +172,7 @@ void MATCH_Calc(int X0, int Y0, float complex ZL)
     if (vswr <= 1.05f || vswr >= 50.f)
     {
         //Don't calculate for low and too high VSWR
-        FONT_Write(FONT_FRAN, LCD_WHITE, LCD_BLACK, X0, Y0, "No LC match for this load");
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, X0, Y0, "No LC match for this load");
         return;
     }
     fHz = CFG_GetParam(CFG_PARAM_MEAS_F); // global variable

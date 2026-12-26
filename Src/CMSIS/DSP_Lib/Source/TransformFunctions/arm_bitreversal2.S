@@ -133,7 +133,8 @@ arm_bitreversal_16_0 LABEL
 	ENDP
 
 #else
-
+.thumb_func
+.type arm_bitreversal_32, %function
 arm_bitreversal_32 PROC
 	ADDS     r3,r1,#1
 	CMP      r3,#1
@@ -174,6 +175,8 @@ arm_bitreversal_32_0 LABEL       ;/* loop unrolled by 2 */
 	BX       lr
 	ENDP
 
+.thumb_func
+.type arm_bitreversal_16, %function
 arm_bitreversal_16 PROC
 	ADDS     r3,r1,#1
 	CMP      r3,#1

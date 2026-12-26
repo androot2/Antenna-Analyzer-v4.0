@@ -81,7 +81,7 @@
 //#define SDCLOCK_PERIOD                   FMC_SDRAM_CLOCK_PERIOD_2
 #define SDCLOCK_PERIOD                FMC_SDRAM_CLOCK_PERIOD_3
 
-#define REFRESH_COUNT                    ((uint32_t)0x0603)   /* SDRAM refresh counter (100Mhz SD clock) */
+#define REFRESH_COUNT                    ((uint32_t)1105)     /* 64 ms / 4096 rows * 72 MHz - 20 (SD clock = 216 MHz / 3) */
 
 #define SDRAM_TIMEOUT                    ((uint32_t)0xFFFF)
 

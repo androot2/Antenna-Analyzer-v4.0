@@ -589,14 +589,11 @@ uint32_t wm8994_Init(uint16_t DeviceAddr, uint16_t OutputInputDevice, uint8_t Vo
       power_mgnt_reg_1 |= 0x0003;
       counter += CODEC_IO_Write(DeviceAddr, 0x01, power_mgnt_reg_1);
 
-      /* Disable mute on IN1L, IN1L Volume = +0dB */
-      counter += CODEC_IO_Write(DeviceAddr, 0x18, 0x000B);
-
-      /* Disable mute on IN1R, IN1R Volume = +0dB */
-      counter += CODEC_IO_Write(DeviceAddr, 0x1A, 0x000B);
-
-      /* AIF ADC1 HPF enable, HPF cut = hifi mode fc=4Hz at fs=48kHz */
-      //counter += CODEC_IO_Write(DeviceAddr, 0x410, 0x1800);
+//      /* Disable mute on IN1L, IN1L Volume = +0dB */
+//      counter += CODEC_IO_Write(DeviceAddr, 0x18, 0x000B);
+//
+//      /* Disable mute on IN1R, IN1R Volume = +0dB */
+//      counter += CODEC_IO_Write(DeviceAddr, 0x1A, 0x000B);
 
       // AIF ADC1 HPF enable, HPF cut = 1602 Hz at fs=48kHz (EU1KY)
       counter += CODEC_IO_Write(DeviceAddr, 0x410, 0x7800);
@@ -606,6 +603,12 @@ uint32_t wm8994_Init(uint16_t DeviceAddr, uint16_t OutputInputDevice, uint8_t Vo
 
       /* Disable mute on IN1R_TO_MIXINL, Gain = +0dB */
       counter += CODEC_IO_Write(DeviceAddr, 0x2A, 0x0025);
+
+      /* Disable mute on IN1L, IN1L Set Volume */
+      //counter += CODEC_IO_Write(DeviceAddr, 0x18, 0x011F);  // +12dB
+
+      /* Disable mute on IN1R, IN1R Set Volume */
+      //counter += CODEC_IO_Write(DeviceAddr, 0x1A, 0x011F);	// +12dB
 
       /* IN1LN_TO_IN1L, IN1LP_TO_VMID, IN1RN_TO_IN1R, IN1RP_TO_VMID */
       counter += CODEC_IO_Write(DeviceAddr, 0x28, 0x0011);
@@ -819,6 +822,24 @@ uint32_t wm8994_SetVolume(uint16_t DeviceAddr, uint8_t Volume)
     counter += CODEC_IO_Write(DeviceAddr, 0x405, convertedvol | 0x100);
   }
   return counter;
+}
+
+
+// Set IN1L and IN1R analog gain in dB (-16.5 ... +30)
+uint32_t wm8994_SetGain(float gain)
+{
+    uint32_t counter = 0;
+
+    if (gain < -16.5f) gain = -16.5f;
+    if (gain > 30.0f)  gain = 30.0f;
+    uint16_t v = (uint16_t)((gain + 16.5f) / 1.5f + 0.5f);   // 0..31
+
+    if (inputEnabled != 0)
+    {
+        counter += CODEC_IO_Write(AUDIO_I2C_ADDRESS, 0x18, v | 0x100); // IN1L, mute off, VU
+        counter += CODEC_IO_Write(AUDIO_I2C_ADDRESS, 0x1A, v | 0x100); // IN1R
+    }
+    return counter;
 }
 
 /**

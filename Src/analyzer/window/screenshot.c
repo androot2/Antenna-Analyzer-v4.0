@@ -18,9 +18,9 @@
 
 #include "config.h"
 #include "LCD.h"
+#include "ui.h"
 #include "touch.h"
 #include "ff.h"
-#include "textbox.h"
 #include "screenshot.h"
 #include "crash.h"
 #include "stm32746g_discovery_lcd.h"
@@ -29,7 +29,6 @@
 #include "mainwnd.h"
 #include "DS3231.h"
 
-extern void Sleep(uint32_t);
 extern uint32_t GetInternTime(uint8_t *secondsx);
 extern void PixPict(unsigned int x0, unsigned int y0, char *bmp);
 extern void lodepng_free(void *ptr);
@@ -141,6 +140,11 @@ int32_t ShowLogo(void)
     }
     else
     {
+        if (fo.fsize > SCREENSHOT_FILE_SIZE)
+        { // files from the card are untrusted: it would overrun bmpFileBuffer
+            f_close(&fo);
+            return -1;
+        }
         res = f_read(&fo, bmpFileBuffer, fo.fsize, &br);
         if (res != 0)
         {
@@ -198,7 +202,7 @@ void AnalyzeTime(WORD datex, char *str)
 
 int16_t SCREENSHOT_SelectFileNames(int fileNoMin)
 {
-    char string0[16];
+    char string0[12]; // "dd mm yyyy" + NUL = 11
 
     f_mkdir(SNDIR);
     //Scan dir for snapshot files
@@ -245,8 +249,8 @@ int16_t SCREENSHOT_SelectFileNames(int fileNoMin)
     {
         char error1[64];
         sprintf(error1, "error %s %d", SNDIR, fr);
-        FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 0, 0, error1);
-        return -1;
+        FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 4, 32, error1);
+        return 0; // no files; -1 made the callers look for the last page for ever
         //CRASHF("Failed to open directory %s  %d", path, fr);
     }
 
@@ -310,7 +314,8 @@ char *SCREENSHOT_SelectFileName(void)
     }
     else
     {
-        CRASHF("Failed to open directory %s", SNDIR);
+        WARNINGF("Cannot save", "Cannot open the folder %s\n(error %d). Check the SD card.", SNDIR, (int)fr);
+        return fname; // empty name = cancelled
     }
 
     oldest = fmin;
@@ -346,7 +351,7 @@ void Date_Time_Stamp(void)
     short AMPM1;
 
     //LCD_FillRect((LCDPoint){70,248}, (LCDPoint){479,271}, BackGrColor);
-    LCD_FillRect((LCDPoint){50, 248}, (LCDPoint){479, 271}, BackGrColor); //changed by wk
+    LCD_FillRect((LCDPoint){0, 248}, (LCDPoint){479, 271}, BackGrColor);
     if (NoDate == 1)
         return;
     if (RTCpresent == 1)
@@ -373,7 +378,8 @@ void Date_Time_Stamp(void)
     FONT_Write(FONT_FRAN, TextColor, BackGrColor, 180, 252, text);
 }
 
-void SCREENSHOT_Save(const char *fname)
+// Returns 0 when saved, -1 on error (a warning has been shown)
+int SCREENSHOT_Save(const char *fname)
 {
     char path[64];
     //char wbuf[256];
@@ -393,7 +399,11 @@ void SCREENSHOT_Save(const char *fname)
 
     fr = f_open(&fo, path, FA_CREATE_ALWAYS | FA_WRITE);
     if (FR_OK != fr)
-        CRASHF("Failed to open file %s", path);
+    {
+        BSP_LCD_DisplayOn();
+        WARNINGF("Screenshot not saved", "Cannot create %s\n(error %d). Check the SD card.", path, (int)fr);
+        return -1;
+    }
     uint32_t bw;
     fr = f_write(&fo, bmp_hdr, sizeof(bmp_hdr), &bw);
     if (FR_OK != fr)
@@ -428,12 +438,19 @@ void SCREENSHOT_Save(const char *fname)
             }
         }
     }
+    fr = f_close(&fo);
+    BSP_LCD_DisplayOn();
+    if (FR_OK != fr)
+    {
+        WARNINGF("Screenshot not saved", "Writing %s failed\n(error %d). Check the SD card.", path, (int)fr);
+        return -1;
+    }
+    return 0;
+CRASH_WR:
     f_close(&fo);
     BSP_LCD_DisplayOn();
-    return;
-CRASH_WR:
-    BSP_LCD_DisplayOn();
-    CRASHF("Failed to write to file %s", path);
+    WARNINGF("Screenshot not saved", "Writing %s failed\n(error %d). Check the SD card.", path, (int)fr);
+    return -1;
 }
 
 //Custom allocators for LodePNG using SDRAM heap
@@ -486,9 +503,11 @@ static void _Change_B_R(uint32_t *image)
     }
 }
 
-void SCREENSHOT_SavePNG(const char *fname)
+// Returns 0 when saved, -1 on error (a warning has been shown)
+int SCREENSHOT_SavePNG(const char *fname)
 {
     char path[64];
+    char msg[128];
     //char wbuf[256];
     FRESULT fr = FR_OK;
     FIL fo = {0};
@@ -496,33 +515,56 @@ void SCREENSHOT_SavePNG(const char *fname)
     FONT_Write(FONT_FRAN, TextColor, BackGrColor, 300, 252, path);
     uint8_t *image = LCD_Push();
     if (0 == image)
-        CRASH("LCD_Push failed");
+    {
+        WARNING("Screenshot not saved", "Not enough screen memory.");
+        return -1;
+    }
 
     _Change_B_R((uint32_t *)image);
 
     uint8_t *png = 0;
     size_t pngsize = 0;
+    msg[0] = '\0';
 
     BSP_LCD_DisplayOff();
     uint32_t error = lodepng_encode32(&png, &pngsize, image, LCD_GetWidth(), LCD_GetHeight());
     if (error)
-        CRASHF("lodepng_encode failed: %lu ", error);
-
-    f_mkdir(SNDIR);
-    sprintf(path, "%s/%s.png", SNDIR, fname);
-    fr = f_open(&fo, path, FA_CREATE_ALWAYS | FA_WRITE);
-    if (FR_OK != fr)
-        CRASHF("Failed to open file %s", path);
-    uint32_t bw;
-    fr = f_write(&fo, png, pngsize, &bw);
-    if (FR_OK != fr)
-        CRASHF("Failed to write to file %s", path);
-    f_close(&fo);
+    {
+        snprintf(msg, sizeof msg, "PNG encoding failed (error %lu),\nprobably not enough memory.", (unsigned long)error);
+    }
+    else
+    {
+        f_mkdir(SNDIR);
+        sprintf(path, "%s/%s.png", SNDIR, fname);
+        fr = f_open(&fo, path, FA_CREATE_ALWAYS | FA_WRITE);
+        if (FR_OK != fr)
+            snprintf(msg, sizeof msg, "Cannot create %s\n(error %d). Check the SD card.", path, (int)fr);
+        else
+        {
+            uint32_t bw = 0;
+            fr = f_write(&fo, png, pngsize, &bw);
+            FRESULT rc = f_close(&fo);
+            if (FR_OK == fr && bw != pngsize)
+                fr = FR_DENIED; // disk full
+            if (FR_OK == fr)
+                fr = rc;
+            if (FR_OK != fr)
+                snprintf(msg, sizeof msg, "Writing %s failed\n(error %d). Check the SD card.", path, (int)fr);
+        }
+    }
     BSP_LCD_DisplayOn();
 
-    lodepng_free(png);
-    _Change_B_R((uint32_t *)image);
+    if (png)
+        lodepng_free(png);
+    _Change_B_R((uint32_t *)image); // back to the original colours
     LCD_Pop();
+
+    if (msg[0])
+    {
+        WARNING("Screenshot not saved", msg);
+        return -1;
+    }
+    return 0;
 }
 
 extern unsigned lodepng_decode32(unsigned char **out, unsigned *w, unsigned *h,
@@ -537,8 +579,7 @@ void SCREENSHOT_ShowPicture(uint16_t Pointer1)
     unsigned w, h, result1;
     uint8_t *OutBuf = 0; //&bmpFileBuffer[0];
 
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     strcpy(FileName, (char *)&fileNames[Pointer1][0]); // *********************************
     sprintf(path, "%s/%s", SNDIR, (char *)&fileNames[Pointer1][0]);
 
@@ -567,61 +608,69 @@ void SCREENSHOT_ShowPicture(uint16_t Pointer1)
 
     else if (0 == strcasecmp(pdot, ".png"))
     {
-        fr = f_read(&fo, bmpFileBuffer, fo.fsize, &br);
-        if (fr != 0)
+        const DWORD fsize = fo.fsize;
+        if (fsize > SCREENSHOT_FILE_SIZE) // files copied by USB can be any size
+            fr = FR_INVALID_OBJECT;
+        else
+            fr = f_read(&fo, bmpFileBuffer, fsize, &br);
+        f_close(&fo); // only one file may be open (_FS_LOCK 1)
+        if (fsize > SCREENSHOT_FILE_SIZE)
+        {
+            WARNINGF("Picture too big", "%s has %lu bytes,\nat most %u can be shown.", FileName,
+                     (unsigned long)fsize, (unsigned)SCREENSHOT_FILE_SIZE);
+        }
+        else if (fr != 0)
         {
             sprintf(error1, "error3  %d", fr);
             FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 400, 0, error1);
         }
         else
         {
-
-            result1 = lodepng_decode24(&OutBuf, &w, &h, bmpFileBuffer, fo.fsize);
-            f_close(&fo);
-
-            if (result1 == 0)
+            result1 = lodepng_decode24(&OutBuf, &w, &h, bmpFileBuffer, fsize);
+            if (result1 == 0 && (w > 480 || h > 272))
             {
-                PixPict(0, 0, (char *)&OutBuf[0]);
-                lodepng_free(OutBuf);
+                WARNINGF("Picture too big", "%s is %ux%u pixels,\nat most 480x272 can be shown.", FileName, w, h);
+            }
+            else if (result1 == 0)
+            {
+                PixPict((480 - w) / 2, (272 - h) / 2, (char *)&OutBuf[0]); // centred, as the logo
             }
             else
             {
-
                 sprintf(error1, "error4  %d", result1);
                 FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 400, 0, error1);
             }
+            lodepng_free(OutBuf); // NULL after a failed decode
         }
     }
     //LCD_FillRect(LCD_MakePoint(0, 267),LCD_MakePoint(479, 271), LCD_COLOR_BLACK);
     while (!TOUCH_IsPressed())
         Sleep(50);
-    LCD_FillAll(BackGrColor);
+    LCD_FillAll(LCD_BLACK);
     //  while (TOUCH_IsPressed())
     Sleep(50);
 }
 
 void SCREENSHOT_DeleteFile(uint16_t Pointer1)
 {
-    static char path[32];
-    static LCDPoint pt;
-    char FileName[13];
+    char path[40];
+    const UI_Button_t b[2] = {
+        {.x = 80, .y = 150, .w = 150, .h = 48, .label = "Cancel", .flags = UI_F_CENTER},
+        {.x = 250, .y = 150, .w = 150, .h = 48, .label = "Delete", .style = UI_PRIMARY, .flags = UI_F_CENTER}};
+    int i;
 
-    while (TOUCH_IsPressed())
-        ;
-    strcpy(FileName, (char *)&fileNames[Pointer1][0]); // *********************************
+    TOUCH_WaitRelease();
     sprintf(path, "%s/%s", SNDIR, (char *)&fileNames[Pointer1][0]);
 
-    FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 200, 0, "delete ?? : ");
-    FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 280, 0, &path[0]);
+    // The caller redraws its window afterwards
+    UI_Box(50, 60, 380, 152, UI_BG, UI_ACC, 2);
+    UI_TextC(FONT_FRANBIG, 50, 70, 380, 36, "Delete this file?", UI_TXT);
+    UI_TextC(FONT_FRAN, 50, 112, 380, 16, path, UI_SUB);
+    UI_DrawButtons(b, 2);
+    LCD_Present();
 
-    while (!TOUCH_IsPressed())
-        Sleep(50);
-    if (TOUCH_Poll(&pt))
-    {
-        if ((pt.y > 230) && (pt.x > 380))
-        {
-            f_unlink(path);
-        }
-    }
-    LCD_FillRect(LCD_MakePoint(200, 0), LCD_MakePoint(479, 30), BackGrColor);
+    while ((i = UI_HitTest(b, 2)) < 0)
+        Sleep(20);
+    if (i == 1)
+        f_unlink(path);
 }

@@ -868,7 +868,8 @@ uint8_t BSP_AUDIO_IN_OUT_Init(uint16_t InputDevice, uint16_t OutputDevice, uint8
   uint32_t deviceid = 0x00;
   uint32_t slot_active;
 
-  if (InputDevice != INPUT_DEVICE_DIGITAL_MICROPHONE_2)  /* Only MICROPHONE_2 input supported */
+  if ((InputDevice != INPUT_DEVICE_DIGITAL_MICROPHONE_2) &&  /* MICROPHONE_2 and INPUT_LINE_1 (EU1KY: measurements + sounds) */
+      (InputDevice != INPUT_DEVICE_INPUT_LINE_1))
   {
     ret = AUDIO_ERROR;
   }

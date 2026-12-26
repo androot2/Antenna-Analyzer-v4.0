@@ -140,6 +140,10 @@ static void FillTriangle(uint16_t x1, uint16_t x2, uint16_t x3, uint16_t y1, uin
 static void LL_FillBuffer(uint32_t LayerIndex, void *pDst, uint32_t xSize, uint32_t ySize, uint32_t OffLine, uint32_t ColorIndex);
 static void LL_ConvertLineToARGB8888(void * pSrc, void *pDst, uint32_t xSize, uint32_t ColorMode);
 extern int LCD_Get_Orientation(void);
+/* Double buffering (analyzer/lcd/LCD.c): all drawing goes to the hidden buffer */
+extern uint32_t LCD_GetDrawBuffer(void);
+extern uint32_t *LCD_BeginRaw(void);
+extern void LCD_EndRaw(int x1, int y1, int x2, int y2);
 /**
   * @}
   */
@@ -605,10 +609,10 @@ void BSP_LCD_ReadLine(uint16_t Ypos, uint32_t *buf)
 {
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_ARGB8888)
   {
-    // Read line from SDRAM memory
-    void *addr = (void*)(hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + INCREASE_MEM * Ypos * BSP_LCD_GetXSize());
-    SCB_CleanInvalidateDCache_by_Addr(addr, INCREASE_MEM * BSP_LCD_GetXSize());
-    memcpy(buf, addr, BSP_LCD_GetXSize() * INCREASE_MEM);
+    // Read line from SDRAM memory (the draw buffer holds the latest picture)
+    uint32_t *fb = LCD_BeginRaw();
+    memcpy(buf, fb + Ypos * BSP_LCD_GetXSize(), BSP_LCD_GetXSize() * INCREASE_MEM);
+    LCD_EndRaw(1, 0, 0, 0); // nothing written
   }
 }
 
@@ -616,7 +620,7 @@ void BSP_LCD_CopyActiveLayerTo(uint8_t* destination)
 {
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_ARGB8888)
   {
-    void *addr = (void*)hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress;
+    void *addr = (void*)LCD_GetDrawBuffer();
     SCB_CleanInvalidateDCache_by_Addr(addr, INCREASE_MEM * BSP_LCD_GetXSize() * BSP_LCD_GetYSize());
     memcpy(destination, addr, INCREASE_MEM * BSP_LCD_GetXSize() * BSP_LCD_GetYSize());
   }
@@ -626,7 +630,7 @@ void BSP_LCD_CopyToActiveLayer(uint8_t* source)
 {
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_ARGB8888)
   {
-    void *addr = (void*)hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress;
+    void *addr = (void*)LCD_GetDrawBuffer();
     memcpy(addr, source, BSP_LCD_GetXSize() * BSP_LCD_GetYSize() * INCREASE_MEM);
     SCB_CleanInvalidateDCache_by_Addr(addr, INCREASE_MEM * BSP_LCD_GetXSize() * BSP_LCD_GetYSize());
   }
@@ -651,24 +655,24 @@ uint32_t BSP_LCD_ReadPixel(uint16_t Xpos, uint16_t Ypos)
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_ARGB8888)
   {
     /* Read data value from SDRAM memory */
-    ret = *(__IO uint32_t*) (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (INCREASE_MEM*(Y*BSP_LCD_GetXSize() + X)));
+    ret = *(__IO uint32_t*) (LCD_GetDrawBuffer() + (INCREASE_MEM*(Y*BSP_LCD_GetXSize() + X)));
   }
   else if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_RGB888)
   {
     /* Read data value from SDRAM memory */
-    ret = (*(__IO uint32_t*) (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (2*(Y*BSP_LCD_GetXSize() + X))) & 0x00FFFFFF);
+    ret = (*(__IO uint32_t*) (LCD_GetDrawBuffer() + (2*(Y*BSP_LCD_GetXSize() + X))) & 0x00FFFFFF);
   }
   else if((hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_RGB565) || \
           (hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_ARGB4444) || \
           (hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_AL88))
   {
     /* Read data value from SDRAM memory */
-    ret = *(__IO uint16_t*) (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (2*(Y*BSP_LCD_GetXSize() + X)));
+    ret = *(__IO uint16_t*) (LCD_GetDrawBuffer() + (2*(Y*BSP_LCD_GetXSize() + X)));
   }
   else
   {
     /* Read data value from SDRAM memory */
-    ret = *(__IO uint8_t*) (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (2*(Y*BSP_LCD_GetXSize() + X)));
+    ret = *(__IO uint8_t*) (LCD_GetDrawBuffer() + (2*(Y*BSP_LCD_GetXSize() + X)));
   }
 
   return ret;
@@ -682,7 +686,7 @@ uint32_t BSP_LCD_ReadPixel(uint16_t Xpos, uint16_t Ypos)
 void BSP_LCD_Clear(uint32_t Color)
 {
   /* Clear the LCD */
-  LL_FillBuffer(ActiveLayer, (uint32_t *)(hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress), BSP_LCD_GetXSize(), BSP_LCD_GetYSize(), 0, Color);
+  LL_FillBuffer(ActiveLayer, (uint32_t *)(LCD_GetDrawBuffer()), BSP_LCD_GetXSize(), BSP_LCD_GetYSize(), 0, Color);
 }
 
 /**
@@ -803,20 +807,17 @@ void BSP_LCD_DisplayStringAtLine(uint16_t Line, uint8_t *ptr)
   */
 void BSP_LCD_DrawHLine(uint16_t X, uint16_t Y, uint16_t Length)
 {
-  /* Clip to the screen: a write past the framebuffer corrupts the rest of the SDRAM */
-  if (X >= BSP_LCD_GetXSize() || Y >= BSP_LCD_GetYSize()) return;
-  if (Length > BSP_LCD_GetXSize() - X) Length = BSP_LCD_GetXSize() - X;
   if(Length==0) return;
   uint32_t  Xaddress = 0;
 
   /* Get the line address */
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_RGB565)
   { /* RGB565 format */
-    Xaddress = (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress) + 2*(BSP_LCD_GetXSize()*Y + X);
+    Xaddress = (LCD_GetDrawBuffer()) + 2*(BSP_LCD_GetXSize()*Y + X);
   }
   else
   { /* ARGB8888 format */
-    Xaddress = (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress) + 4*(BSP_LCD_GetXSize()*Y + X);
+    Xaddress = (LCD_GetDrawBuffer()) + 4*(BSP_LCD_GetXSize()*Y + X);
   }
 
   /* Write line */
@@ -833,20 +834,17 @@ void BSP_LCD_DrawHLine(uint16_t X, uint16_t Y, uint16_t Length)
 void BSP_LCD_DrawVLine(uint16_t X, uint16_t Y, uint16_t Length)
 {
 
-  /* Clip to the screen: a write past the framebuffer corrupts the rest of the SDRAM */
-  if (X >= BSP_LCD_GetXSize() || Y >= BSP_LCD_GetYSize()) return;
-  if (Length > BSP_LCD_GetYSize() - Y) Length = BSP_LCD_GetYSize() - Y;
   if(Length==0) return;
   uint32_t  Xaddress = 0;
 
   /* Get the line address */
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_RGB565)
   { /* RGB565 format */
-    Xaddress = (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress) + 2*(BSP_LCD_GetXSize()*Y + X);
+    Xaddress = (LCD_GetDrawBuffer()) + 2*(BSP_LCD_GetXSize()*Y + X);
   }
   else
   { /* ARGB8888 format */
-    Xaddress = (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress) + 4*(BSP_LCD_GetXSize()*Y + X);
+    Xaddress = (LCD_GetDrawBuffer()) + 4*(BSP_LCD_GetXSize()*Y + X);
   }
 
   /* Write line */
@@ -1080,11 +1078,11 @@ void BSP_LCD_DrawPixel(uint16_t Xpos, uint16_t Ypos, uint32_t RGB_Code)
   /* Write data value to all SDRAM memory */
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_RGB565)
   { /* RGB565 format */
-    *(__IO uint16_t*) (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (2*(Y*BSP_LCD_GetXSize() + X))) = (uint16_t)RGB_Code;
+    *(__IO uint16_t*) (LCD_GetDrawBuffer() + (2*(Y*BSP_LCD_GetXSize() + X))) = (uint16_t)RGB_Code;
   }
   else
   { /* ARGB8888 format */
-    *(__IO uint32_t*) (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (4*(Y*BSP_LCD_GetXSize() + X))) = RGB_Code;
+    *(__IO uint32_t*) (LCD_GetDrawBuffer() + (4*(Y*BSP_LCD_GetXSize() + X))) = RGB_Code;
   }
 }
 
@@ -1092,11 +1090,17 @@ void BSP_LCD_DrawPixel(uint16_t Xpos, uint16_t Ypos, uint32_t RGB_Code)
 void BSP_LCD_Draw2ColorVLine(uint16_t Xpos, uint16_t posYY0, uint32_t RGB_Code0, uint16_t posYY1, uint32_t RGB_Code1, uint16_t posYY2 )
 {
     uint32_t X_Size = BSP_LCD_GetXSize();
+    if (Xpos >= X_Size)
+        return;
+    if (posYY2 >= BSP_LCD_GetYSize())
+        posYY2 = BSP_LCD_GetYSize() - 1;
+    uint32_t *fb = LCD_BeginRaw();
 
     for (int i = posYY0; i <= posYY2; i++)
     {
-        *(__IO uint32_t*) (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (4 * (i * X_Size + Xpos))) = (i <= posYY1 ? RGB_Code0 : RGB_Code1);
+        fb[i * X_Size + Xpos] = (i <= posYY1 ? RGB_Code0 : RGB_Code1);
     }
+    LCD_EndRaw(Xpos, posYY0, Xpos, posYY2);
 }
 
 //for Waterfall Spectrum
@@ -1118,6 +1122,7 @@ void BSP_LCD_HLineShift(uint16_t startYY, uint16_t endYY, uint16_t startXX,  uin
       ys=startYY;
       ye=endYY;
   }
+  uint32_t *fb = LCD_BeginRaw();
   for (int _yy = ye; _yy > ys; _yy-- )
   {
       uint32_t Y_OffsetFrom = (_yy -1) * X_Size;
@@ -1126,10 +1131,10 @@ void BSP_LCD_HLineShift(uint16_t startYY, uint16_t endYY, uint16_t startXX,  uin
       //Shift
       for (int _xx = xs; _xx <= xe; _xx++)
       {
-        *(__IO uint32_t*)(hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (4 * (Y_OffsetTo + _xx))) =
-            *(__IO uint32_t*)(hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (4 * (Y_OffsetFrom + _xx)));
+        fb[Y_OffsetTo + _xx] = fb[Y_OffsetFrom + _xx];
       }
   }
+  LCD_EndRaw(xs, ys + 1, xe, ye);
 }
 
 //for Waterfall Spectrum
@@ -1150,15 +1155,15 @@ uint16_t xs, xe,ys;
   }
 
   uint32_t Y_OffsetTo = ys * BSP_LCD_GetXSize();
+  uint32_t *fb = LCD_BeginRaw();
 
   //Shift
   //for (int _xx = startXX; _xx <= endXX; _xx++)
   for (int _xx = xs; _xx <= xe; _xx++)
   {
-    *(__IO uint32_t*)(hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (4 * (Y_OffsetTo + _xx))) =
-        lineColorInfoBuff[_xx - xs];
+    fb[Y_OffsetTo + _xx] = lineColorInfoBuff[_xx - xs];
   }
-
+  LCD_EndRaw(xs, ys, xe, ys);
 }
 
 
@@ -1191,7 +1196,7 @@ void BSP_LCD_DrawBitmap(uint32_t Xpos, uint32_t Ypos, uint8_t *pbmp)
   bit_pixel = *(uint16_t *) (pbmp + 28);
 
   /* Set the address */
-  address = hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress + (((BSP_LCD_GetXSize()*Ypos) + Xpos)*(4));
+  address = LCD_GetDrawBuffer() + (((BSP_LCD_GetXSize()*Ypos) + Xpos)*(4));
 
   /* Get the layer pixel format */
   if ((bit_pixel/8) == 4)
@@ -1234,11 +1239,6 @@ void BSP_LCD_FillRect(uint16_t Xpos, uint16_t Ypos, uint16_t Width, uint16_t Hei
 {
 
 uint32_t  x_address = 0;
-  /* Clip to the screen: a write past the framebuffer corrupts the rest of the SDRAM */
-  if (Xpos >= BSP_LCD_GetXSize() || Ypos >= BSP_LCD_GetYSize()) return;
-  if (Width > BSP_LCD_GetXSize() - Xpos) Width = BSP_LCD_GetXSize() - Xpos;
-  if (Height > BSP_LCD_GetYSize() - Ypos) Height = BSP_LCD_GetYSize() - Ypos;
-  if (Width == 0 || Height == 0) return;
 
   /* Set the text color */
   BSP_LCD_SetTextColor(DrawProp[ActiveLayer].TextColor);
@@ -1246,11 +1246,11 @@ uint32_t  x_address = 0;
   /* Get the rectangle start address */
   if(hLtdcHandler.LayerCfg[ActiveLayer].PixelFormat == LTDC_PIXEL_FORMAT_RGB565)
   { /* RGB565 format */
-    x_address = (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress) + 2*(BSP_LCD_GetXSize()*Ypos + Xpos);
+    x_address = (LCD_GetDrawBuffer()) + 2*(BSP_LCD_GetXSize()*Ypos + Xpos);
   }
   else
   { /* ARGB8888 format */
-    x_address = (hLtdcHandler.LayerCfg[ActiveLayer].FBStartAdress) + 4*(BSP_LCD_GetXSize()*Ypos + Xpos);
+    x_address = (LCD_GetDrawBuffer()) + 4*(BSP_LCD_GetXSize()*Ypos + Xpos);
   }
   /* Fill the rectangle */
   LL_FillBuffer(ActiveLayer, (uint32_t *)x_address, Width, Height, (BSP_LCD_GetXSize() - Width), DrawProp[ActiveLayer].TextColor);

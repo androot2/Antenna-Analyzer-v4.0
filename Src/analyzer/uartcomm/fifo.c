@@ -36,16 +36,3 @@ FIFO_STATUS FIFO_Get(FIFO_Descr *pFifo, uint8_t *ch)
     return FIFO_OK;
 }
 
-int FIFO_IsEmpty(FIFO_Descr *pFifo)
-{
-    if (pFifo->count == 0)
-        return 1;
-    return 0;
-}
-
-int FIFO_IsFull(FIFO_Descr *pFifo)
-{
-    if (pFifo->count == FIFO_SIZE)
-        return 1;
-    return 0;
-}

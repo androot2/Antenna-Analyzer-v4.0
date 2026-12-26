@@ -14,7 +14,6 @@
 #include "stm32f7xx_hal.h"
 
 
-void UB_System_Init(void);
 void UB_System_ClockEnable(GPIO_TypeDef* LED_PORT);
 
 

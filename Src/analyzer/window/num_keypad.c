@@ -14,10 +14,9 @@
 #include "touch.h"
 #include "font.h"
 #include "num_keypad.h"
-#include "textbox.h"
+#include "ui.h"
 #include "mainwnd.h"
 
-extern void Sleep(uint32_t);
 
 static uint32_t kbdRqExit = 0;
 static char txtbuf[12];
@@ -32,37 +31,43 @@ static uint32_t maxvalue;
 static uint32_t result;
 static uint32_t edited = 0;
 
-#define KEYW 60
-#define KEYH 40
-#define KBDX0 20
-//#define KBDY0 50
-#define KBDY0 90
-#define KBDX(col) (KBDX0 + col * KEYW + 8 * col)
-#define KBDY(row) (KBDY0 + row * KEYH + 6 * row)
+// Keys: 3 x 4 grid at the right, value card at the left
+#define KEYW 62
+#define KEYH 48
+#define KGAP 6
+#define KX0 (UI_W - UI_M - 3 * KEYW - 2 * KGAP)
+#define KY(r) (UI_TOP + (r) * (KEYH + KGAP))
+#define VCARD_W 250
+#define VCARD_H 70
+
+static uint8_t testValue(void);
 
 static void Show_value(uint8_t col)
 {
-    uint8_t x;
-    uint32_t color = LCD_GREEN;
-    if (col == 0)
-        color = LCD_GREEN;
-    else
-        color = LCD_RED;
     if (max_len > 4)
         sprintf(txtbuf, "%08u", (unsigned int)value); // date
     else
         sprintf(txtbuf, "%04u", (unsigned int)value); // time
-    if (value < minvalue || value > maxvalue)
-        color = LCD_RED;
-    LCD_FillRect((LCDPoint){0, 0}, (LCDPoint){240, 38}, LCD_BLACK);
-    FONT_Write(FONT_FRANBIG, color, LCD_BLACK, 10, 2, txtbuf);
+    LCDColor color = (col != 0 || value < minvalue || value > maxvalue) ? UI_WARN : UI_TXT;
 
-    x = 10 + (max_len - CurPos) * 17;
-    if (x > 17)
-        LCD_FillRect((LCDPoint){x - 17, 34}, (LCDPoint){x + 35, 38}, LCD_BLACK); //delete the old cursor
-    else
-        LCD_FillRect((LCDPoint){x, 34}, (LCDPoint){x + 35, 38}, LCD_BLACK); //delete the old cursor
-    LCD_FillRect((LCDPoint){x, 34}, (LCDPoint){x + 16, 38}, LCD_WHITE);     // Set new cursor
+    LCD_BeginFrame();
+    UI_Card(UI_M, UI_TOP, VCARD_W, VCARD_H, 0);
+    int n = (int)strlen(txtbuf);
+    int cur = max_len - CurPos; // index of the cursor digit from the left
+    int x = UI_M + 16;
+    char d[2] = {0, 0};
+    for (int i = 0; i < n; i++)
+    {
+        d[0] = txtbuf[i];
+        int w = FONT_GetStrPixelWidth(FONT_FRANBIG, d);
+        UI_Text(FONT_FRANBIG, x, UI_TOP + 14, d, i == cur ? UI_ACC : color);
+        if (i == cur)
+            LCD_FillRect(LCD_MakePoint(x + 1, UI_TOP + 52), LCD_MakePoint(x + w, UI_TOP + 54), UI_ACC);
+        x += w + 4;
+        if ((n == 8 && (i == 3 || i == 5)) || (n == 4 && i == 1))
+            x += 8; // YYYY MM DD, HH MM
+    }
+    LCD_EndFrame();
 }
 
 static uint8_t testValue(void)
@@ -126,12 +131,12 @@ static uint8_t testValue(void)
     return 0;
 }
 
-static void KeybHitCb(const TEXTBOX_t *tb)
+static void KeybHitDigit(uint32_t dgt)
 {
     uint32_t k;
 
     save = value;
-    digit = tb->text[0] - '0';
+    digit = dgt;
     k = (uint32_t)pow(10.0, CurPos);
     rest = value % (k);
     value = ((value / (10 * k)) * 10 + digit) * k + rest;
@@ -170,7 +175,7 @@ static void KeybHitOKCb(void)
     if (testValue() == 0)
     {
         kbdRqExit = 1; // return
-        Show_value(0); //green
+        Show_value(0);
     }
     else
         Show_value(1); //red, no return
@@ -184,40 +189,18 @@ static void KeybHitCancelCb(void)
         NoDate = 1; // cancel suppresses date/ time
 }
 
-//This array is placed in flash memory, so any changes in its contents are prohibited. All the fields
-//should be properly filled during the compile time
-static const TEXTBOX_t tb_keybd[] = {
-    (TEXTBOX_t){.x0 = KBDX(0), .y0 = KBDY(0), .text = "1", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[1]},
-    (TEXTBOX_t){.x0 = KBDX(1), .y0 = KBDY(0), .text = "2", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[2]},
-    (TEXTBOX_t){.x0 = KBDX(2), .y0 = KBDY(0), .text = "3", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[3]},
-    (TEXTBOX_t){.x0 = KBDX(0), .y0 = KBDY(1), .text = "4", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[4]},
-    (TEXTBOX_t){.x0 = KBDX(1), .y0 = KBDY(1), .text = "5", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[5]},
-    (TEXTBOX_t){.x0 = KBDX(2), .y0 = KBDY(1), .text = "6", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[6]},
-    (TEXTBOX_t){.x0 = KBDX(0), .y0 = KBDY(2), .text = "7", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[7]},
-    (TEXTBOX_t){.x0 = KBDX(1), .y0 = KBDY(2), .text = "8", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[8]},
-    (TEXTBOX_t){.x0 = KBDX(2), .y0 = KBDY(2), .text = "9", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[9]},
-    (TEXTBOX_t){.x0 = KBDX(0), .y0 = KBDY(3), .text = "<", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_RGB(200, 0, 0), .cb = KeybHitLeftCb, .next = (void *)&tb_keybd[10]},
-    (TEXTBOX_t){.x0 = KBDX(1), .y0 = KBDY(3), .text = "0", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLUE, .cb = (void (*)(void))KeybHitCb, .cbparam = 1, .next = (void *)&tb_keybd[11]},
-    (TEXTBOX_t){.x0 = KBDX(2), .y0 = KBDY(3), .text = ">", .font = FONT_FRANBIG, .width = KEYW, .height = KEYH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_RGB(200, 0, 0), .cb = KeybHitRightCb, .next = (void *)&tb_keybd[12]},
-    (TEXTBOX_t){.x0 = KBDX(3) + 40, .y0 = KBDY(3) + 4, .text = "Cancel", .font = FONT_FRANBIG, .border = 1, .center = 1, .width = 90, .height = 32, .fgcolor = LCD_BLUE, .bgcolor = LCD_YELLOW, .cb = KeybHitCancelCb, .next = (void *)&tb_keybd[13]},
-    (TEXTBOX_t){.x0 = KBDX(3) + 150, .y0 = KBDY(3) + 4, .text = "OK", .font = FONT_FRANBIG, .border = 1, .center = 1, .width = 90, .height = 32, .fgcolor = LCD_YELLOW, .bgcolor = LCD_RGB(0, 128, 0), .cb = KeybHitOKCb},
-
-};
-#define KBDNUMKEYS (sizeof(tb_keybd) / sizeof(TEXTBOX_t))
+static const char *const keytxt[12] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", ">"};
 
 uint32_t NumKeypad(uint32_t initial, uint32_t min_value, uint32_t max_value, const char *header_text)
 {
-    //LCD_FillAll(LCD_BLACK);
+    UI_Button_t kb[14];
+    char str[48];
 
     kbdRqExit = 0;
     minvalue = min_value;
     maxvalue = max_value;
-    //if(initial<1111) initial=1111;
     value = initial;
     edited = 0;
-
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, KBDX0 + 240, 0, "                            ");
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, LCD_BLACK, KBDX0 + 240, 0, header_text);
 
     CurPos = 0;
     if (initial > 2359)
@@ -225,20 +208,46 @@ uint32_t NumKeypad(uint32_t initial, uint32_t min_value, uint32_t max_value, con
     else
         sprintf(txtbuf, "%04u", (unsigned int)value);
     max_len = strlen(txtbuf) - 1;
-    Show_value(0);
-    TEXTBOX_CTX_t keybd_ctx;
-    TEXTBOX_InitContext(&keybd_ctx);
 
-    TEXTBOX_Append(&keybd_ctx, (TEXTBOX_t *)tb_keybd); //Append the very first element of the list in the flash.
-                                                       //It is enough since all the .next fields are filled at compile time.
-    TEXTBOX_DrawContext(&keybd_ctx);
+    kb[0] = UI_BarButton(0, "Cancel", UI_NORMAL);
+    kb[1] = UI_BarButton(1, "OK", UI_PRIMARY);
+    for (int i = 0; i < 12; i++)
+        kb[2 + i] = (UI_Button_t){.x = KX0 + (i % 3) * (KEYW + KGAP), .y = KY(i / 3), .w = KEYW, .h = KEYH,
+                                  .label = keytxt[i], .flags = UI_F_CENTER};
+
+    TOUCH_WaitRelease();
+    UI_Begin(header_text);
+    UI_DrawButtons(kb, 14);
+    if (max_len > 4)
+    {
+        UI_Text(FONT_FRAN, UI_M + 4, UI_TOP + 80, "Format  YYYY MM DD", UI_SUB);
+        sprintf(str, "Range  %04u %02u %02u ... %04u %02u %02u",
+                (unsigned)(min_value / 10000), (unsigned)(min_value / 100 % 100), (unsigned)(min_value % 100),
+                (unsigned)(max_value / 10000), (unsigned)(max_value / 100 % 100), (unsigned)(max_value % 100));
+    }
+    else
+    {
+        UI_Text(FONT_FRAN, UI_M + 4, UI_TOP + 80, max_value == 2359 ? "Format  HH MM" : "Format  4 digits", UI_SUB);
+        sprintf(str, "Range  %04u ... %04u", (unsigned)min_value, (unsigned)max_value);
+    }
+    UI_Text(FONT_FRAN, UI_M + 4, UI_TOP + 98, str, UI_SUB);
+    UI_Text(FONT_FRAN, UI_M + 4, UI_TOP + 128, "Type the digits, < > move the cursor", UI_SUB);
+    UI_End();
+    Show_value(0);
 
     for (;;)
     {
-        if (TEXTBOX_HitTest(&keybd_ctx))
-        {
-            Sleep(50);
-        }
+        int i = UI_HitTest(kb, 14);
+        if (i == 0)
+            KeybHitCancelCb();
+        else if (i == 1)
+            KeybHitOKCb();
+        else if (i == 2 + 9)
+            KeybHitLeftCb();
+        else if (i == 2 + 11)
+            KeybHitRightCb();
+        else if (i >= 2)
+            KeybHitDigit((uint32_t)(keytxt[i - 2][0] - '0'));
         if (kbdRqExit)
             break;
         Sleep(10);

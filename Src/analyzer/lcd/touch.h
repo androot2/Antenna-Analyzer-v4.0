@@ -21,6 +21,13 @@ extern "C"
     uint8_t TOUCH_Poll(LCDPoint *pCoord);
 
     uint8_t TOUCH_IsPressed(void);
+    ///Wait until the screen is released
+    void TOUCH_WaitRelease(void);
+    ///Restart the display auto-sleep time (activity)
+    void TOUCH_KeepAwake(void);
+    ///Touch from the web screen view: down != 0 finger down or moving at x, y
+    ///(screen coordinates as displayed), 0 released
+    void TOUCH_SetVirtual(int down, int x, int y);
 
     //KD8CEC
     int GetTouchIndex(LCDPoint pt, const int checkButtons[][4], int checkCount);

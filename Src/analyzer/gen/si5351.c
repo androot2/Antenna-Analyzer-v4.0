@@ -31,9 +31,9 @@
 #include "rational.h"
 #include "font.h"
 #include "crash.h"
+#include "stm32f7xx_hal.h"
+#include "main.h"
 
-struct Si5351Status dev_status;
-struct Si5351IntStatus dev_int_status;
 
 /******************************/
 /* Suggested private functions */
@@ -56,7 +56,6 @@ extern void CAMERA_IO_Write(uint8_t addr, uint8_t reg, uint8_t value);
 extern uint8_t CAMERA_IO_Read(uint8_t addr, uint8_t reg);
 extern void CAMERA_Delay(uint32_t delay);
 extern void CAMERA_IO_WriteBulk(uint8_t addr, uint8_t reg, uint8_t *values, uint16_t nvalues);
-extern void Sleep(uint32_t);
 
 uint8_t CLK2_drive = 3; // 8 mA
 
@@ -158,9 +157,30 @@ void si5351_Off(void)
  *   (use the si5351_clock enum)
  */
 
+// LOL bits of the PLLs reset since the last wait (si5351_set_pll)
+static uint8_t s_lolWait;
+uint32_t si5351_lockTimeouts; // PLL did not lock within SI5351_LOCK_TMO_MS (above the working limit)
+
+// After a PLL reset: wait until the PLL reports lock, so the measurement does not see a
+// settling signal. Normally well under 1 ms; a PLL that cannot lock costs the timeout.
+static void si5351_wait_lock(void)
+{
+    const uint32_t t0 = HAL_GetTick();
+    while (s_lolWait && (si5351_read_device_reg(SI5351_DEVICE_STATUS) & s_lolWait))
+    {
+        if (HAL_GetTick() - t0 >= SI5351_LOCK_TMO_MS)
+        {
+            si5351_lockTimeouts++;
+            break;
+        }
+    }
+    s_lolWait = 0;
+}
+
 static void si5351_set_freq(uint32_t freq, enum si5351_clock clk)
 {
     set_multisynth_alt(freq, clk);
+    si5351_wait_lock();
 }
 
 /*
@@ -244,12 +264,14 @@ static void si5351_set_pll(uint32_t a, uint32_t b, uint32_t c, enum si5351_pll p
         si5351_write_bulk(SI5351_PLLA_PARAMETERS, 8, params);
         //Any change to the feedback Multisynth require a PLL reset
         si5351_write(SI5351_PLL_RESET, SI5351_PLL_RESET_A);
+        s_lolWait |= SI5351_STATUS_LOL_A;
     }
     else
     {
         si5351_write_bulk(SI5351_PLLB_PARAMETERS, 8, params);
         //Any change to the feedback Multisynth require a PLL reset
         si5351_write(SI5351_PLL_RESET, SI5351_PLL_RESET_B);
+        s_lolWait |= SI5351_STATUS_LOL_B;
     }
 }
 
@@ -425,21 +447,6 @@ static void set_multisynth_alt(uint32_t freq, enum si5351_clock clk)
         si5351_set_ms(a, b, c, rdiv, clk);
         si5351_set_pll(ap, bp, cp, SI5351_PLLA);
     }
-#if 0
-    {
-        //Calculate and print actual frequency
-        double fpll_actual;
-        double f_actual;
-        double divms;
-        double diff;
-        fpll_actual = si5351_XTAL_FREQ * ((double)ap + (double)bp / (double)cp);
-        divms = ((double)a + (double)b / (double)c);
-        f_actual = (fpll_actual / divms) / (1 << rdiv);
-        diff = f_actual - freq;
-        if (abs(diff) > 0.5)
-            DBGPRINT("CLK%d actual freq: %.1f Hz, desired %u, diff %.1f\n", clk, f_actual, (unsigned int)freq, f_actual - freq);
-    }
-#endif
 }
 
 static uint8_t si5351_write_bulk(uint8_t addr, uint8_t bytes, uint8_t *data)
@@ -500,30 +507,3 @@ static uint8_t si5351_detect_address(void)
     }
     return addr;
 }
-
-#ifdef SI5351_ENABLE_DUMP_REGS
-
-#include "ff.h"
-
-void si5351_dump_regs(void)
-{
-    uint16_t da;
-    uint8_t reg_dump[256];
-    uint8_t *ptr = reg_dump;
-    for (da = 0; da < 256; da++)
-    {
-        si5351_read((uint8_t)da, ptr++);
-    }
-
-    f_mkdir("/aa/snapshot");
-
-    FRESULT fr = FR_OK;
-    FIL fo = {0};
-    fr = f_open(&fo, "/aa/snapshot/5351reg.bin", FA_CREATE_ALWAYS | FA_WRITE);
-    if (FR_OK != fr)
-        CRASH("Failed to open /aa/snapshot/5351reg.bin file");
-    uint32_t bw;
-    f_write(&fo, reg_dump, 256, &bw);
-    f_close(&fo);
-}
-#endif

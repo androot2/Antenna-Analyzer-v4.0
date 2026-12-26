@@ -71,6 +71,8 @@
 #define SI5351_STATUS_SYS_INIT (1 << 7)
 #define SI5351_STATUS_LOL_B (1 << 6)
 #define SI5351_STATUS_LOL_A (1 << 5)
+#define SI5351_LOCK_TMO_MS 10        // longest wait for the PLL lock after a frequency change
+extern uint32_t si5351_lockTimeouts; // waits that ran into the timeout
 #define SI5351_STATUS_LOS (1 << 4)
 #define SI5351_OUTPUT_ENABLE_CTRL 3
 #define SI5351_OEB_PIN_ENABLE_CTRL 9
@@ -270,7 +272,6 @@ extern "C"
 #define SI5351_ENABLE_DUMP_REGS
 
 #ifdef SI5351_ENABLE_DUMP_REGS
-    void si5351_dump_regs(void);
 #endif
 
 #ifdef __cplusplus

@@ -2202,10 +2202,9 @@ static void SD_DMA_RxCplt(DMA_HandleTypeDef *hdma)
   hsd->DmaTransferCplt = 1;
   
   /* Wait until SD transfer is complete */
-// Can deadlock here for unknown reason, though the interrupt priorities seem to be assigned correctly. // EU1KY 
-//  while(hsd->SdTransferCplt == 0)
-//  {
-//  }
+  while(hsd->SdTransferCplt == 0)
+  {
+  }
   
   /* Disable the DMA channel */
   HAL_DMA_Abort(hdma);
@@ -2242,10 +2241,9 @@ static void SD_DMA_TxCplt(DMA_HandleTypeDef *hdma)
   hsd->DmaTransferCplt = 1;
   
   /* Wait until SD transfer is complete */
-// Can deadlock here for unknown reason, though the interrupt priorities seem to be assigned correctly. // EU1KY 
-//  while(hsd->SdTransferCplt == 0)
-//  {
-//  }
+  while(hsd->SdTransferCplt == 0)
+  {
+  }
  
   /* Disable the DMA channel */
   HAL_DMA_Abort(hdma);
@@ -2266,7 +2264,6 @@ static void SD_DMA_TxError(DMA_HandleTypeDef *hdma)
   
   /* Transfer complete user callback */
   HAL_SD_DMA_TxErrorCallback(hsd->hdmatx);
-  hsd->SdTransferCplt = 1; // to prevent hanging in SD_DMA_TxCplt()
 }
 
 /**

@@ -13,7 +13,7 @@
 #include "touch.h"
 #include "gen.h"
 #include "config.h"
-#include "hit.h"
+#include "ui.h"
 #include "main.h"
 #include "measurement.h"
 #include "num_keypad.h"
@@ -23,6 +23,10 @@
 #include "si5351.h"
 #include "si5351_hs.h"
 #include "FreqCounter.h"
+#include "fmmod.h"
+
+#define FM_DEV_HZ 5000 // FM deviation, the tone is 1 kHz
+#define FM_LINE_Y 216  // AM / FM status line
 
 extern uint32_t BackGrColor;
 extern uint32_t TextColor;
@@ -34,7 +38,7 @@ static uint32_t f_maxstep = 500000;
 static uint32_t redrawWindow;
 static uint32_t fx = 14000000ul; //start frequency, in Hz
 static uint32_t fxkHz;           //frequency, in kHz
-static BANDSPAN *pBs1;
+static BANDSPAN pBs1;
 static LCDPoint pt;
 static bool mod_AM, mod_FM;
 static uint32_t fxG;
@@ -42,29 +46,15 @@ void Sleep(uint32_t ms);
 
 uint32_t S2powerDBm[4] = {5, 10, 12, 14}; //rounded output values at 2 MHz
 
+static void ShowModButtons(void);
+
 static void ShowF()
 {
-    char str[20] = "";
-    uint8_t i, j;
-    FONT_ClearHalfLine(FONT_FRANBIG, BackGrColor, 72); // WK
-    sprintf(str, "F: %u MHz", (unsigned int)(CFG_GetParam(CFG_PARAM_GEN_F)));
-    for (i = 3; i < 15; i++)
-    {
-        if (str[i] == ' ')
-            break; // search space before "MHz"
-    }
-    for (j = i + 4; j > i - 4; j--)
-    { //4
-        str[j + 2] = str[j];
-    }
-    for (j = i - 4; j > i - 7; j--)
-    { //7
-        str[j + 1] = str[j];
-    }
-    str[i - 6] = '.';
-    str[i - 2] = ' ';
-    str[i + 6] = 0;
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 72, str);
+    char str[24];
+    const unsigned int f = (unsigned int)CFG_GetParam(CFG_PARAM_GEN_F); // Hz
+    LCD_FillRect(LCD_MakePoint(0, 48), LCD_MakePoint(284, 82), BackGrColor);
+    sprintf(str, "F: %u.%03u %03u MHz", f / 1000000, (f / 1000) % 1000, f % 1000);
+    FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, 8, 49, str);
 }
 
 void FDecrG(uint32_t step)
@@ -154,10 +144,10 @@ static void GENERATOR_FIncr_500k(void)
 
 static void GENERATOR_SetFreq(void)
 {
-    //    while(TOUCH_IsPressed()); WK
+    //    TOUCH_WaitRelease(); WK
     fx = CFG_GetParam(CFG_PARAM_GEN_F);
     fxkHz = fx / 1000;
-    if (PanFreqWindow(&fxkHz, (BANDSPAN *)&pBs1))
+    if (PanFreqWindow(&fxkHz, &pBs1, false))
     {
         //Span or frequency has been changed
         CFG_SetParam(CFG_PARAM_GEN_F, fxkHz * 1000);
@@ -168,101 +158,47 @@ static void GENERATOR_SetFreq(void)
     Sleep(200);
 }
 
+// AM 1 kHz (100 %, square) on / off. The main loop starts and stops it.
 void GENERATOR_AM(void)
 {
-    int k = 0;
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(100);
-    fx = CFG_GetParam(CFG_PARAM_GEN_F);
-    if (mod_AM == false)
-    {
-        mod_AM = true;
-        GEN_SetMeasurementFreq(fx);
-        GEN_SetClk2Freq(fx);
-        HS_SetPower(2, CLK2_drive, 1);                                         // CLK2: 8 mA .. 2 mA
-        HS_SetPower(0, CLK2_drive, 1);                                         // CLK0: 8 mA .. 2 mA
-        LCD_Rectangle((LCDPoint){320, 234}, (LCDPoint){379, 271}, 0xffff0000); //red
-        LCD_Rectangle((LCDPoint){319, 233}, (LCDPoint){378, 270}, 0xffff0000); //red
-        for (;;)
-        {
-            k++;
-            if (k >= 1000)
-                k = 0;
-            if (k % 2 == 1)
-            {
-                GEN_SetMeasurementFreq(0);
-                GEN_SetClk2Freq(0);
-                //HS_SetPower(2, 0, 1);// CLK2: 2 mA
-                //HS_SetPower(0, 0, 1);// CLK0: 2 mA
-                Sleep(1);
-            }
-            else
-            {
-                GEN_SetMeasurementFreq(fx);
-                GEN_SetClk2Freq(fx);
-                //HS_SetPower(2, 3, 1);// CLK2: 8 mA
-                //HS_SetPower(0, 3, 1);// CLK0: 8 mA
-                Sleep(2);
-            }
-            if (k % 20 == 1)
-            {
-                if (TOUCH_Poll(&pt))
-                {
-                    break;
-                }
-            }
-        }
-    }
-    mod_AM = false;
-    redrawWindow = 1;
-    Sleep(100);
-    return;
+    mod_AM = !mod_AM;
+    mod_FM = false;
+    ShowModButtons();
+    if (!mod_AM)
+        LCD_FillRect(LCD_MakePoint(0, FM_LINE_Y), LCD_MakePoint(284, FM_LINE_Y + 16), BackGrColor);
+    fChanged = 1; // carrier set again (outputs on), then AM (re)started
 }
 
+// FM 1 kHz on / off. The main loop starts and stops the modulation itself.
 void GENERATOR_FM(void)
 {
-    int k = 0;
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(100);
-    fx = CFG_GetParam(CFG_PARAM_GEN_F);
-    if (mod_FM == false)
+    mod_FM = !mod_FM;
+    mod_AM = false;
+    ShowModButtons();
+    if (!mod_FM)
+        LCD_FillRect(LCD_MakePoint(0, FM_LINE_Y), LCD_MakePoint(284, FM_LINE_Y + 16), BackGrColor);
+    fChanged = 1; // carrier set again, then FM (re)started
+}
+
+// Start FM again after the synthesizer was changed
+static void FM_Apply(void)
+{
+    if (mod_AM && !AMMOD_Running() && !AMMOD_Start())
     {
-        mod_FM = true;
-        LCD_Rectangle((LCDPoint){380, 234}, (LCDPoint){440, 271}, 0xffff0000); //red
-        LCD_Rectangle((LCDPoint){379, 233}, (LCDPoint){439, 270}, 0xffff0000); //red
-        HS_SetPower(2, CLK2_drive, 1);                                         // CLK2: 8 mA .. 2 mA
-        HS_SetPower(0, CLK2_drive, 1);                                         // CLK0: 8 mA .. 2 mA
-        for (;;)
-        {
-            Sleep(2);
-            k++;
-            if (k % 2 == 1)
-            {
-                GEN_SetMeasurementFreq(fx - 500);
-                GEN_SetClk2Freq(fx - 500);
-            }
-            else
-            {
-                GEN_SetMeasurementFreq(fx + 500);
-                GEN_SetClk2Freq(fx + 500);
-            }
-            if (k == 1000)
-                k = 0;
-            if (k % 5 == 1)
-            {
-                if (TOUCH_Poll(&pt))
-                {
-                    break;
-                }
-            }
-        }
+        mod_AM = false;
+        ShowModButtons();
+        FONT_ClearHalfLine(FONT_FRAN, BackGrColor, FM_LINE_Y);
+        FONT_Write(FONT_FRAN, UI_WARN, BackGrColor, 8, FM_LINE_Y, "AM: Si5351 only, no answer");
     }
-    mod_FM = false;
-    GEN_SetMeasurementFreq(fx);
-    GEN_SetClk2Freq(fx);
-    redrawWindow = 1;
+    if (!mod_FM || FMMOD_Running())
+        return;
+    if (!FMMOD_Start(CFG_GetParam(CFG_PARAM_GEN_F), FM_DEV_HZ))
+    {
+        mod_FM = false;
+        ShowModButtons();
+        FONT_ClearHalfLine(FONT_FRAN, BackGrColor, FM_LINE_Y);
+        FONT_Write(FONT_FRAN, UI_WARN, BackGrColor, 8, FM_LINE_Y, "FM: Si5351 only, no answer");
+    }
 }
 
 static void GENERATOR_Power(void)
@@ -271,61 +207,46 @@ static void GENERATOR_Power(void)
     if (CLK2_drive > 3)
         CLK2_drive = 0;
     Sleep(1);
-    Beep(1);
+    TRACK_Beep(1);
     redrawWindow = 1;
     Sleep(100);
 }
 
-static const struct HitRect GENERATOR_hitArr[] =
-    {
-        //        x0,  y0, width, height, callback
-        HITRECT(0, 233, 65, 38, GENERATOR_Exit), //200
-        HITRECT(70, 233, 125, 38, GENERATOR_SetFreq),
-        HITRECT(200, 233, 80, 38, GENERATOR_Power),
-        HITRECT(320, 233, 59, 38, GENERATOR_AM),
-        HITRECT(380, 233, 59, 38, GENERATOR_FM),
-        HITRECT(290, 1, 90, 35, GENERATOR_FDecr_500k),
-        HITRECT(290, 40, 90, 35, GENERATOR_FDecr_100k),
-        HITRECT(290, 79, 90, 35, GENERATOR_FDecr_10k),
-        HITRECT(290, 118, 90, 35, GENERATOR_FDecr_1k),
-        HITRECT(290, 157, 90, 35, GENERATOR_FDecr_100Hz),
-        HITRECT(290, 196, 90, 35, GENERATOR_FDecr_10Hz),
-        HITRECT(380, 196, 90, 35, GENERATOR_FIncr_10Hz),
-        HITRECT(380, 157, 90, 35, GENERATOR_FIncr_100Hz),
-        HITRECT(380, 118, 90, 35, GENERATOR_FIncr_1k),
-        HITRECT(380, 79, 90, 35, GENERATOR_FIncr_10k),
-        HITRECT(380, 40, 90, 35, GENERATOR_FIncr_100k),
-        HITRECT(380, 1, 90, 35, GENERATOR_FIncr_500k),
-        HITEND};
-void ShowIncDec1(void)
+#define GEN_NBTN 17
+static UI_Button_t GEN_btn[GEN_NBTN] = {
+    //          x0,  y0, width, height, label
+    UI_AREA_BTN(0, 234, 76, 38, "EXIT"),
+    UI_AREA_BTN(76, 234, 132, 38, "FREQ"),
+    UI_AREA_BTN(208, 234, 96, 38, "POWER"),
+    UI_AREA_BTN(304, 234, 88, 38, "AM"),
+    UI_AREA_BTN(392, 234, 88, 38, "FM"),
+    UI_AREA_BTN(290, 0, 95, 38, "-0.5M"),
+    UI_AREA_BTN(290, 38, 95, 38, "-0.1M"),
+    UI_AREA_BTN(290, 76, 95, 38, "-10k"),
+    UI_AREA_BTN(290, 114, 95, 38, "-1k"),
+    UI_AREA_BTN(290, 152, 95, 38, "-0.1k"),
+    UI_AREA_BTN(290, 190, 95, 38, "-10Hz"),
+    UI_AREA_BTN(385, 190, 95, 38, "+10Hz"),
+    UI_AREA_BTN(385, 152, 95, 38, "+0.1k"),
+    UI_AREA_BTN(385, 114, 95, 38, "+1k"),
+    UI_AREA_BTN(385, 76, 95, 38, "+10k"),
+    UI_AREA_BTN(385, 38, 95, 38, "+0.1M"),
+    UI_AREA_BTN(385, 0, 95, 38, "+0.5M"),
+};
+static void (*const GEN_act[GEN_NBTN])(void) = {
+    GENERATOR_Exit, GENERATOR_SetFreq, GENERATOR_Power, GENERATOR_AM, GENERATOR_FM,
+    GENERATOR_FDecr_500k, GENERATOR_FDecr_100k, GENERATOR_FDecr_10k, GENERATOR_FDecr_1k,
+    GENERATOR_FDecr_100Hz, GENERATOR_FDecr_10Hz, GENERATOR_FIncr_10Hz, GENERATOR_FIncr_100Hz,
+    GENERATOR_FIncr_1k, GENERATOR_FIncr_10k, GENERATOR_FIncr_100k, GENERATOR_FIncr_500k};
+
+static void ShowModButtons(void)
 {
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 300, 2, "-0.5M");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 300, 41, "-0.1M");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 300, 80, "-10k");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 300, 119, "-1k");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 300, 158, "-0.1k");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 300, 197, "-10Hz");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 380, 197, "+10Hz");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 380, 158, "+0.1k");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 380, 119, "+1k");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 380, 80, "+10k");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 380, 41, "+0.1M");
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 380, 2, "+0.5M");
+    GEN_btn[3].style = mod_AM ? UI_PRIMARY : UI_NORMAL;
+    GEN_btn[4].style = mod_FM ? UI_PRIMARY : UI_NORMAL;
+    UI_DrawButtons(&GEN_btn[3], 2);
 }
 
 static DSP_RX rx;
-
-//added wk 21.1.2019
-//not used yet by kd8cec (wk used check si5351 signal in main.c)
-int testGen(void)
-{
-    GEN_SetMeasurementFreq(3500000ul);
-    Sleep(200);
-    DSP_Measure(0, 1, 0, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
-    if (DSP_MeasuredMagVmv() > 0.3f)
-        return 0;
-    return -1;
-}
 
 void GENERATOR_Window_Proc(void)
 {
@@ -335,8 +256,8 @@ void GENERATOR_Window_Proc(void)
     CLK2_drive = 3; // 8 mA
     mod_AM = false;
     mod_FM = false;
-    while (TOUCH_IsPressed())
-        ;
+    FMMOD_Stop();
+    TOUCH_WaitRelease();
     SetColours();
     {
         uint32_t fbkup = CFG_GetParam(CFG_PARAM_GEN_F);
@@ -347,32 +268,21 @@ void GENERATOR_Window_Proc(void)
         }
     }
     redrawWindow = 0;
+    int cfgDirty = 0; // frequency changed, saved once the finger is up
 GENERATOR_REDRAW:
+    FMMOD_Stop(); // the synthesizer is set again below
     k = 99;
     SignalGood = 0;
     GEN_SetMeasurementFreq(CFG_GetParam(CFG_PARAM_GEN_F));
     GEN_SetClk2Freq(CFG_GetParam(CFG_PARAM_GEN_F)); // ***********
 
+    LCD_BeginFrame();
     LCD_FillAll(BackGrColor);
-    ShowHitRect(GENERATOR_hitArr);
-    ShowIncDec1();
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 36, "Generator mode"); // WK
-    FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, 2, 235, " Exit ");
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 205, 235, "Power");
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 75, 235, "Frequency");
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 332, 235, "AM");
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 392, 235, "FM");
+    GEN_btn[3].style = GEN_btn[4].style = UI_NORMAL;
+    UI_DrawButtons(GEN_btn, GEN_NBTN);
+    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 8, 4, "RF generator");
     ShowF();
-    if (mod_AM == false)
-    {
-        LCD_Rectangle((LCDPoint){320, 234}, (LCDPoint){379, 271}, 0xffffffff); //white  AM
-        LCD_Rectangle((LCDPoint){319, 233}, (LCDPoint){378, 270}, 0xffffffff); //white
-    }
-    if (mod_FM == false)
-    {
-        LCD_Rectangle((LCDPoint){380, 234}, (LCDPoint){440, 271}, 0xffffffff); //white FM
-        LCD_Rectangle((LCDPoint){379, 233}, (LCDPoint){439, 270}, 0xffffffff); //white
-    }
+    LCD_EndFrame();
 
     f_maxstep = 500000;
     rqExit = 0;
@@ -382,10 +292,19 @@ GENERATOR_REDRAW:
     {
         if (TOUCH_Poll(&pt))
         {
-            if (HitTest(GENERATOR_hitArr, pt.x, pt.y) == 1)
+            if ((FMMOD_Running() || AMMOD_Running()) && UI_FindButton(GEN_btn, GEN_NBTN, pt) >= 0)
+                FMMOD_Stop(); // the button may change the synthesizer (I2C bus)
+            const int hit = UI_HitHeld(GEN_btn, GEN_NBTN, pt);
+            if (hit >= 0)
             {
+                GEN_act[hit]();
                 if (rqExit)
                 {
+                    if (cfgDirty)
+                        CFG_Flush();
+                    FMMOD_Stop();
+                    mod_FM = false;
+                    mod_AM = false;
                     CLK2_drive = 3; // 8 mA
                     GEN_SetMeasurementFreq(0);
                     GEN_SetClk2Freq(0);
@@ -404,6 +323,11 @@ GENERATOR_REDRAW:
                 }
             }
         }
+        else if (cfgDirty)
+        { // finger up: save once, not at every step of a held button
+            cfgDirty = 0;
+            CFG_Flush();
+        }
         if (redrawWindow)
         {
             redrawWindow = 0;
@@ -415,7 +339,18 @@ GENERATOR_REDRAW:
             ShowF();
             GEN_SetMeasurementFreq(CFG_GetParam(CFG_PARAM_GEN_F));
             GEN_SetClk2Freq(CFG_GetParam(CFG_PARAM_GEN_F)); // ***********
-            CFG_Flush();                                    // save all settings
+            cfgDirty = 1;                                   // saved after release
+        }
+        FM_Apply();
+        if (FMMOD_Running() && k % 20 == 0)
+        {
+            FONT_ClearHalfLine(FONT_FRAN, BackGrColor, FM_LINE_Y);
+            FONT_Printf(8, FM_LINE_Y, "FM 1 kHz, dev %d kHz, %lu upd/s", FM_DEV_HZ / 1000, (unsigned long)FMMOD_UpdatesPerSec());
+        }
+        if (AMMOD_Running() && k % 20 == 0)
+        {
+            FONT_ClearHalfLine(FONT_FRAN, BackGrColor, FM_LINE_Y);
+            FONT_Printf(8, FM_LINE_Y, "AM 1 kHz (100 %%, square), %lu upd/s", (unsigned long)FMMOD_UpdatesPerSec());
         }
         Sleep(50);
         k++;
@@ -423,24 +358,24 @@ GENERATOR_REDRAW:
         {
             k = 0;
             //Measure without changing current frequency and without OSL
-            DSP_Measure(0, 1, 0, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
+            DSP_Measure(0, 1, 0, GEN_Scans(0, CFG_GetParam(CFG_PARAM_MEAS_NSCANS)));
 
             FONT_SetAttributes(FONT_FRAN, TextColor, BackGrColor);
             FONT_ClearHalfLine(FONT_FRAN, BackGrColor, 100);
-            FONT_Printf(0, 100, "Raw Vi: %.2f mV, Vv: %.2f mV Diff %.2f dB", DSP_MeasuredMagImv(),
+            FONT_Printf(8, 100, "Raw Vi: %.2f mV, Vv: %.2f mV Diff %.2f dB", DSP_MeasuredMagImv(),
                         DSP_MeasuredMagVmv(), DSP_MeasuredDiffdB());
             FONT_ClearHalfLine(FONT_FRAN, BackGrColor, 120);
-            FONT_Printf(0, 120, "Raw phase diff: %.1f deg", DSP_MeasuredPhaseDeg());
+            FONT_Printf(8, 120, "Raw phase diff: %.1f deg", DSP_MeasuredPhaseDeg());
 
             rx = DSP_MeasuredZ();
             FONT_ClearHalfLine(FONT_FRAN, BackGrColor, 140);
-            FONT_Printf(0, 140, "Raw R: %.1f X: %.1f", crealf(rx), cimagf(rx));
+            FONT_Printf(8, 140, "Raw R: %.1f X: %.1f", crealf(rx), cimagf(rx));
             //if (DSP_MeasuredMagVmv() > 1.f){
             if (DSP_MeasuredMagVmv() > 0.3f)
             {
                 if (SignalGood == 0)
                 {
-                    FONT_Write(FONT_FRAN, Color1, BackGrColor, 0, 160, "Signal OK   ");
+                    FONT_Write(FONT_FRAN, Color1, BackGrColor, 8, 160, "Signal OK   ");
                     SignalGood = 1;
                 }
             }
@@ -448,15 +383,15 @@ GENERATOR_REDRAW:
             {
                 if (SignalGood == 1)
                 {
-                    FONT_Write(FONT_FRAN, LCD_RED, BackGrColor, 0, 160, "No signal  ");
+                    FONT_Write(FONT_FRAN, LCD_RED, BackGrColor, 8, 160, "No signal  ");
                     SignalGood = 0;
                 }
             }
-            DSP_Measure(0, 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
+            DSP_Measure(0, 1, 1, GEN_Scans(0, CFG_GetParam(CFG_PARAM_MEAS_NSCANS)));
             rx = DSP_MeasuredZ();
             FONT_ClearHalfLine(FONT_FRAN, BackGrColor, 180);
-            FONT_Printf(0, 180, "With OSL R: %.1f X: %.1f", crealf(rx), cimagf(rx));
-            FONT_Printf(0, 200, "Output Power S2 (approx.:) %2d dBm", S2powerDBm[CLK2_drive]);
+            FONT_Printf(8, 180, "With OSL R: %.1f X: %.1f", crealf(rx), cimagf(rx));
+            FONT_Printf(8, 200, "Output Power S2 (approx.:) %2d dBm", S2powerDBm[CLK2_drive]);
         }
     }
 }

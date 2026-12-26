@@ -11,7 +11,6 @@
 #include "consbig.h"
 #include "sdigits.h"
 #include "bdigits.h"
-#include "menufont.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -75,11 +74,6 @@ static void FONT_GetParams(FONTS fnt, struct _fontparams *pRes)
         pRes->charHeight = bdigits_height;
         pRes->charSpacing = bdigits_spacing;
         break;
-    case FONT_MENUS:
-        pRes->pFont = (const uint8_t **)menufont;
-        pRes->charHeight = menufont_height;
-        pRes->charSpacing = menufont_spacing;
-        break;
     }
 }
 
@@ -98,8 +92,6 @@ uint16_t FONT_GetHeight(FONTS fnt)
         return sdigits_height;
     case FONT_BDIGITS:
         return bdigits_height;
-    case FONT_MENUS:
-        return menufont_height;
     }
     return 0;
 }
@@ -121,13 +113,6 @@ int FONT_Write_RightAlign(FONTS fnt, LCDColor fg, LCDColor bg, uint16_t x, uint1
     return 0;
 }
 
-void FONT_ClearLine(FONTS fnt, LCDColor bg, uint16_t y0)
-{
-    //Fill the rectangle with background color
-    struct _fontparams fp = {0};
-    FONT_GetParams(fnt, &fp);
-    LCD_FillRect(LCD_MakePoint(0, y0), LCD_MakePoint(LCD_GetWidth() - 1, y0 + fp.charHeight), bg);
-}
 void FONT_ClearHalfLine(FONTS fnt, LCDColor bg, uint16_t y0) // WK
 {
     //Fill the rectangle with background color

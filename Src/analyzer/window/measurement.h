@@ -7,10 +7,13 @@
 
 #ifndef MEASUREMENT_H_
 #define MEASUREMENT_H_
+#include <stdint.h>
 extern uint32_t Timer5Value;
 extern uint16_t TimeFlag;
 void Single_Frequency_Proc(void);
 void FIncr(uint32_t step);
 void FDecr(uint32_t step);
+void Tune_SWR_Proc(void);
+void setup_GPIO(void); // buzzer pin
 
 #endif

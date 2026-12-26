@@ -43,12 +43,6 @@ void DS3231_Write(unsigned char reg, unsigned char value)
 }
 
 
-void DS3231_init()
-{
-         DS3231_Write(controlREG, 0x00);
-         DS3231_Write(statusREG, 0x08);
-}
-
 
 void getTime(uint32_t *rtctime, unsigned char *second, short *AMPM, short hour_format)
 {
@@ -150,18 +144,3 @@ uint32_t temp;
 }
 
 
-float getTemperature()
-{
-         register float t = 0.0;
-         unsigned char lowByte = 0;
-         signed char highByte = 0;
-         lowByte = DS3231_Read(tempLSBREG);
-         highByte = DS3231_Read(tempMSBREG);
-         lowByte >>= 6;
-         lowByte &= 0x03;
-         t = ((float)lowByte);
-         t *= 0.25;
-         t += highByte;
-         return t;
-
-}

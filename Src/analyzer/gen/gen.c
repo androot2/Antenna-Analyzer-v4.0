@@ -6,17 +6,14 @@
  *   This code can be used on terms of WTFPL Version 2 (http://www.wtfpl.net/).
  */
 #include "si5351.h"
-#include "adf4350.h"
-#include "adf4351.h"
-#include "si5338a.h"
 #include "gen.h"
 #include "dsp.h"
 #include "config.h"
 #include "stm32746g_discovery_audio.h"
 #include "crash.h"
+#include "main.h"
 
 static uint32_t lastSetFreq = 14000000ul;
-extern void Sleep(uint32_t);
 
 //Generator driver descriptor
 typedef struct
@@ -32,54 +29,38 @@ static GenDrv_t gen = {0}; //Generator driver descriptor
 
 void GEN_Init(void)
 {
-    //available just Si5351
+    // Si5351 only (the ADF4350 / ADF4351 / Si5338A drivers were never selectable: removed 2026-12-25)
     gen.Init = si5351_Init;
     gen.Off = si5351_Off;
     gen.SetF0 = si5351_SetF0;
     gen.SetLO = si5351_SetLO;
     gen.SetTX = si5351_SetF2;
 
-    //below comment by EU1KY
-    //Set pointers to generator driver functions
-    //Todo: add other variants using CFG_PARAM_SYNTH_TYPE
-    /*
-    if (CFG_SYNTH_SI5351 == CFG_GetParam(CFG_PARAM_SYNTH_TYPE))
-    {
-        gen.Init = si5351_Init;
-        gen.Off = si5351_Off;
-        gen.SetF0 = si5351_SetF0;
-        gen.SetLO = si5351_SetLO;
-        gen.SetTX = si5351_SetF2;
-    }
-    else if (CFG_SYNTH_ADF4350 == CFG_GetParam(CFG_PARAM_SYNTH_TYPE))
-    {
-        gen.Init = adf4350_Init;
-        gen.Off = adf4350_Off;
-        gen.SetF0 = adf4350_SetF0;
-        gen.SetLO = adf4350_SetLO;
-    }
-    else if (CFG_SYNTH_ADF4351 == CFG_GetParam(CFG_PARAM_SYNTH_TYPE))
-    {
-        gen.Init = ADF4351_Init;
-        gen.Off = ADF4351_Off;
-        gen.SetF0 = ADF4351_SetF0;
-        gen.SetLO = ADF4351_SetLO;
-    }
-    else if (CFG_SYNTH_SI5338A == CFG_GetParam(CFG_PARAM_SYNTH_TYPE))
-    {
-        gen.Init = SI5338A_Init;
-        gen.Off = SI5338A_Off;
-        gen.SetF0 = SI5338A_SetF0;
-        gen.SetLO = SI5338A_SetLO;
-    }
-    else
-    {
-        CRASH("Unexpected frequency synthesizer type in configuration");
-    }
-    */
-
     //Initialize generator
     gen.Init();
+}
+
+// Harmonic of the Si5351 output used for fhz: 1 up to Si5351 max freq, then 3, 5 and,
+// with Config "7th harmonic", 7 above 5 x max (else the 5th up to the band limit)
+uint32_t GEN_Harmonic(uint32_t fhz)
+{
+    const uint32_t fmax = CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ);
+    if (fhz <= fmax)
+        return 1;
+    if (fhz <= 3 * fmax)
+        return 3;
+    if (fhz <= 5 * fmax || !CFG_GetParam(CFG_PARAM_HARM7))
+        return 5;
+    return 7;
+}
+
+// Blocks per measurement point: n (Config "... N scans") is for the 7th harmonic, 2 fewer for each
+// lower harmonic (the weaker signal up high needs more averaging): 7th n, 5th n-2, 3rd n-4,
+// fundamental n-6, at least 1. fhz 0: the frequency set last.
+uint32_t GEN_Scans(uint32_t fhz, uint32_t n)
+{
+    const uint32_t less = 7 - GEN_Harmonic(fhz ? fhz : lastSetFreq);
+    return (n > less) ? n - less : 1;
 }
 
 void GEN_SetMeasurementFreq(uint32_t fhz)
@@ -91,29 +72,9 @@ void GEN_SetMeasurementFreq(uint32_t fhz)
         return;
     }
 
-    if (CFG_SYNTH_SI5351 == CFG_GetParam(CFG_PARAM_SYNTH_TYPE))
-    {
-        if (fhz > 3 * CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        {                              //test!!
-            gen.SetF0(fhz / 5);        //Set F0 on 5th harmonic
-            gen.SetLO((fhz - IF) / 5); // ** WK **
-        }
-        else if (fhz > CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        {
-            gen.SetF0(fhz / 3);        //Set F0 on 3rd harmonic
-            gen.SetLO((fhz - IF) / 3); // ** WK **
-        }                              // made problems, if fhz == CFG_PARAM_SI5351_MAX_FREQ
-        else
-        {
-            gen.SetF0(fhz);
-            gen.SetLO(fhz - IF);
-        }
-    }
-    else
-    {
-        gen.SetF0(fhz);
-        gen.SetLO(fhz - IF);
-    }
+    const uint32_t h = GEN_Harmonic(fhz);
+    gen.SetF0(fhz / h);
+    gen.SetLO((fhz - IF) / h);
 
     lastSetFreq = fhz;
     Sleep(0); // was 2 WK
@@ -129,29 +90,9 @@ void GEN_SetTXFreq(uint32_t fhz)
         return;
     }
 
-    if (CFG_SYNTH_SI5351 == CFG_GetParam(CFG_PARAM_SYNTH_TYPE))
-    {
-        if (fhz > 3 * CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        {                              //test!!
-            gen.SetTX(fhz / 5);        //Set F0 on 5th harmonic
-            gen.SetLO((fhz - IF) / 5); // ** WK **
-        }
-        else if (fhz > CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        {
-            gen.SetTX(fhz / 3);        //Set F0 on 3rd harmonic
-            gen.SetLO((fhz - IF) / 3); // ** WK **
-        }                              // made problems, if fhz == CFG_PARAM_SI5351_MAX_FREQ
-        else
-        {
-            gen.SetTX(fhz);
-            gen.SetLO(fhz - IF);
-        }
-    }
-    else
-    {
-        gen.SetTX(fhz);
-        gen.SetLO(fhz - IF);
-    }
+    const uint32_t h = GEN_Harmonic(fhz);
+    gen.SetTX(fhz / h);
+    gen.SetLO((fhz - IF) / h);
 
     lastSetFreq = fhz;
     //Sleep(0);// was 2 WK
@@ -160,12 +101,7 @@ void GEN_SetTXFreq(uint32_t fhz)
 void GEN_SetLOFreq(uint32_t frqu1)
 { // ** WK ** 02.04.2018
 
-    if (frqu1 > 3 * CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        gen.SetLO(frqu1 / 5);
-    else if (frqu1 > CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        gen.SetLO(frqu1 / 3);
-    else
-        gen.SetLO(frqu1);
+    gen.SetLO(frqu1 / GEN_Harmonic(frqu1));
 }
 
 void GEN_SetF0Freq(uint32_t frqu1)
@@ -176,13 +112,7 @@ void GEN_SetF0Freq(uint32_t frqu1)
         return;
     }
 
-    if (frqu1 > 3 * CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        gen.SetF0(frqu1 / 5);
-
-    else if (frqu1 > CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        gen.SetF0(frqu1 / 3);
-    else
-        gen.SetF0(frqu1);
+    gen.SetF0(frqu1 / GEN_Harmonic(frqu1));
 }
 
 void GEN_SetClk2Freq(uint32_t frqu1)
@@ -193,13 +123,7 @@ void GEN_SetClk2Freq(uint32_t frqu1)
         return;
     }
 
-    if (frqu1 > 3 * CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        gen.SetTX(frqu1 / 5);
-
-    else if (frqu1 > CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ))
-        gen.SetTX(frqu1 / 3);
-    else
-        gen.SetTX(frqu1);
+    gen.SetTX(frqu1 / GEN_Harmonic(frqu1));
 }
 
 uint32_t GEN_GetLastFreq()

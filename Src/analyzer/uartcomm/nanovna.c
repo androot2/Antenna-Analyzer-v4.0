@@ -38,7 +38,6 @@ typedef struct {
 } properties_t;
 
 properties_t current_props __attribute__((section (".user_sdram")));
-properties_t *active_props = &current_props;
 
 static bool _is_initialized = false;
 static float measured[2][101][2] __attribute__((section (".user_sdram")));
@@ -372,12 +371,3 @@ static bool _nanovna_cmd_frequencies(uint32_t argc, char* const argv[])
     return false;
 }
 SHELL_CMD(frequencies, "list frequencies", _nanovna_cmd_frequencies);
-
-// frequencies
-static bool _nanovna_cmd_version(uint32_t argc, char* const argv[])
-{
-    (void)argc; (void)argv;
-    printf("0.1.0-1-1-00000000\r\n"); //version determines NanoVNA Saver features used.
-    return false;
-}
-SHELL_CMD(version, "", _nanovna_cmd_version);

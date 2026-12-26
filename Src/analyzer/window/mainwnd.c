@@ -14,14 +14,15 @@
 #include "touch.h"
 #include "mainwnd.h"
 
-#include "textbox.h"
+#include "ui.h"
 #include "config.h"
-#include "fftwnd.h"
 #include "generator.h"
 #include "measurement.h"
 #include "oslcal.h"
 #include "panvswr2.h"
 #include "panfreq.h"
+#include "multiswr.h"
+#include "siglevel.h"
 #include "main.h"
 #include "usbd_storage.h"
 #include "ff_gen_drv.h"
@@ -34,8 +35,14 @@
 #include "tdr.h"
 #include "screenshot.h"
 #include "spectr.h"
+#include "sstv.h"
+#include "morse.h"
+#include "tetris.h"
+#include "cube.h"
+#include "audiofft.h"
 #include "stm32_ub_adc3_single.h"
 #include "DS3231.h"
+#include "net.h"
 
 //KD8CEC
 #include "guicontrol.h"
@@ -43,10 +50,7 @@
 
 //#include "trackspectr.h"
 extern void Track_Proc(void);
-extern void TRACK_Beep(int duration);
-extern void Sleep(uint32_t);
 extern void WeakSignal_Proc(void);
-static void Exit1(void);
 void DisplayVoltage();
 
 uint32_t date, time;
@@ -56,26 +60,27 @@ void Voltage(void);
 void InitVoltage(void);
 
 // MainWnd
-static TEXTBOX_CTX_t main_ctx;
-static TEXTBOX_t hbTimestamp;
+static const char *const s_version = "ANDROOT v" FW_VERSION; // bottom left of the menu; the date is drawn by DateTime()
 
 // MenuTools,  MenuSettings
-static TEXTBOX_CTX_t menu1_ctx;
 static void MenuSettings(void);
+static void Rotate(void);
 
 // MenuCalibration
-static TEXTBOX_CTX_t menu2_ctx;
 static void MenuCalibration(void);
 
-static TEXTBOX_CTX_t menu3_ctx;
 
-// Oscillator test
-static TEXTBOX_CTX_t osci_ctx;
 
 volatile int NoDate;
 
 // Voltage
-static int VoltCase, Volt_max_Display, Volt_min_Display, Volt_max_Factor;
+static int Volt_max_Display, Volt_min_Display, Volt_max_Factor;
+// Battery display hidden: kept in the top bit of CFG_PARAM_Volt_max_Display,
+// so the calibrated full voltage stays. A stored 0 (old "display off") is
+// read as hidden with the default 4.000 V.
+#define BAT_HIDDEN_BIT 0x80000000u
+static int bat_hidden;
+static int bat_in_menu; // in the Battery menu the reading is always shown
 
 int BattVoltage, Batt;
 float VoltFloat, percent;
@@ -93,15 +98,18 @@ static USBD_HandleTypeDef USBD_Device;
 extern char SDPath[4];
 extern FATFS SDFatFs;
 extern uint8_t second;
-static bool rqExit1;
 static void USBD_Proc()
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
 
-    LCD_FillAll(LCD_BLACK);
-    FONT_Write(FONT_FRANBIG, LCD_YELLOW, LCD_BLACK, 10, 0, "USB storage access via USB HS port");
-    FONT_Write(FONT_FRANBIG, LCD_YELLOW, LCD_BLACK, 80, 200, "Exit (Reset device)");
+    UI_Button_t exitButton = {.x = 120, .y = 190, .w = 240, .h = 56, .label = "EXIT", .sub = "restarts the analyzer", .flags = UI_F_CENTER};
+    UI_Begin("USB storage");
+    UI_Card(UI_M, UI_TOP + 8, UI_W - 2 * UI_M, 110, 0);
+    UI_TextC(FONT_FRANBIG, UI_M, UI_TOP + 24, UI_W - 2 * UI_M, 32, "SD card is available to the PC", UI_TXT);
+    UI_TextC(FONT_FRAN, UI_M, UI_TOP + 66, UI_W - 2 * UI_M, 16, "Connect the USB HS port to the computer.", UI_SUB);
+    UI_TextC(FONT_FRAN, UI_M, UI_TOP + 86, UI_W - 2 * UI_M, 16, "Eject the disk on the computer before leaving this screen.", UI_SUB);
+    UI_DrawButton(&exitButton, 0);
+    UI_End();
 
     FATFS_UnLinkDriver(SDPath);
     BSP_SD_DeInit();
@@ -116,20 +124,14 @@ static void USBD_Proc()
     for (;;)
     {
         Sleep(50); //To enter low power if necessary
-        LCDPoint coord;
-        if (TOUCH_Poll(&coord))
+        if (UI_HitTest(&exitButton, 1) == 0)
         {
-            while (TOUCH_IsPressed())
-                ;
-            if (coord.x > 80 && coord.x < 320 && coord.y > 200 && coord.y < 240)
-            {
-                USBD_Stop(&USBD_Device);
-                USBD_DeInit(&USBD_Device);
-                BSP_LCD_DisplayOff();
-                BSP_SD_DeInit();
-                Sleep(100);
-                NVIC_SystemReset(); //Never returns
-            }
+            USBD_Stop(&USBD_Device);
+            USBD_DeInit(&USBD_Device);
+            BSP_LCD_DisplayOff();
+            BSP_SD_DeInit();
+            Sleep(100);
+            NVIC_SystemReset(); //Never returns
         }
     }
 }
@@ -151,6 +153,8 @@ volatile int Page;
 
 void(Delete(void))
 {
+    if (Pmax == 0)
+        return; // no files
 
     SCREENSHOT_DeleteFile(Line % 12);
 
@@ -159,6 +163,8 @@ void(Delete(void))
 
 void(ShowP(void))
 {
+    if (Pmax == 0)
+        return;
 
     SCREENSHOT_ShowPicture(Line % 12);
     newLoad = 1;
@@ -247,32 +253,19 @@ void Exit(void)
     InitVoltage();
 }
 
-static const TEXTBOX_t tb_reload[] = {
-    (TEXTBOX_t){.x0 = TBX0 + 200, .y0 = 10, .text = "Up", .font = FONT_FRANBIG, .width = Fieldw1, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))Prev, .cbparam = 1, .next = (void *)&tb_reload[1]},
-    (TEXTBOX_t){.x0 = TBX0 + 200, .y0 = 10 + FieldH + 1, .text = "Down", .font = FONT_FRANBIG, .width = Fieldw1, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))Next, .cbparam = 1, .next = (void *)&tb_reload[2]},
-    (TEXTBOX_t){.x0 = TBX0 + 200, .y0 = 234, .text = "Delete", .font = FONT_FRANBIG, .width = Fieldw1, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_RED, .cb = (void (*)(void))Delete, .cbparam = 1, .next = (void *)&tb_reload[3]},
-    (TEXTBOX_t){.x0 = TBX0 + 200, .y0 = TBY + 18, .text = "Show", .font = FONT_FRANBIG, .width = Fieldw1, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_GREEN, .cb = (void (*)(void))ShowP, .cbparam = 1, .next = (void *)&tb_reload[4]},
-    (TEXTBOX_t){.x0 = 2, .y0 = 234, .text = " Exit ", .font = FONT_FRANBIG, .width = 100, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))Exit, .cbparam = 1, .next = (void *)&tb_reload[5]},
-    (TEXTBOX_t){
-        .x0 = 80,
-        .y0 = 234,
-        .text = " Next Page",
-        .font = FONT_FRANBIG,
-        .width = 150,
-        .height = FieldH,
-        .center = 1,
-        .border = 1,
-        .fgcolor = LCD_WHITE,
-        .bgcolor = LCD_BLACK,
-        .cb = (void (*)(void))NextPage,
-        .cbparam = 1,
-    },
-
+#define RELOAD_NBTN 6
+static const UI_Button_t tb_reload[RELOAD_NBTN] = {
+    UI_EDGE_BTN(376, 34, 100, 44, "UP"),
+    UI_EDGE_BTN(376, 82, 100, 44, "DOWN"),
+    {.x = 376, .y = 178, .w = 101, .h = 45, .label = "DELETE", .style = UI_DANGER, .flags = UI_F_CENTER},
+    {.x = 376, .y = 130, .w = 101, .h = 45, .label = "SHOW", .style = UI_PRIMARY, .flags = UI_F_CENTER},
+    UI_EDGE_BTN(2, 234, 80, FieldH, "EXIT"),
+    UI_EDGE_BTN(86, 234, 150, FieldH, "NEXT"),
 };
+static void (*const reload_act[RELOAD_NBTN])(void) = {Prev, Next, Delete, ShowP, Exit, NextPage};
 
 void Reload_Proc(void)
 { // WK ***************************************************************************************
-    TEXTBOX_CTX_t fctx;
     LCDPoint pt;
     char str[16];
     uint32_t idx;
@@ -283,11 +276,8 @@ void Reload_Proc(void)
     Page = 1;
     Line = 0;
     LCD_FillAll(BackGrColor);
-    TEXTBOX_InitContext(&fctx);
-    TEXTBOX_Append(&fctx, (TEXTBOX_t *)tb_reload); //Append the very first element of the list in the flash.
-                                                   //It is enough since all the .next fields are filled at compile time.
-    TEXTBOX_DrawContext(&fctx);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 0, "Manage Snapshots"); // WK
+    UI_DrawButtons(tb_reload, RELOAD_NBTN);
+    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 4, 0, "Snapshots"); // WK
     newLoad = 0;
     EndFlag = 0;
 
@@ -305,14 +295,13 @@ void Reload_Proc(void)
     Page--;
     EndFlag = 1;
     newLoad = 1;
-    if (Pmax > 0) //no file: stay on line 0 (Line became 65535 and the cursor was drawn over the title)
-        Line += Pmax - 1;
+    Line = Pmax ? Pmax - 1 : 0;
     idx = Line % 12;
     LCD_Rectangle(LCD_MakePoint(0, idx * 16 + 31), LCD_MakePoint(280, idx * 16 + 16 + 32), CurvColor);
 
     for (;;)
     {
-        if (TEXTBOX_HitTest(&fctx))
+        if (UI_HitTap(tb_reload, reload_act, RELOAD_NBTN) >= 0)
         {
             Sleep(50);
         }
@@ -326,16 +315,16 @@ void Reload_Proc(void)
         {
             newLoad = 0;
 
-            LCD_FillRect(LCD_MakePoint(0, 31), LCD_MakePoint(290, 234), BackGrColor);
+            LCD_FillAll(BackGrColor);
 
-            TEXTBOX_InitContext(&fctx);
-            TEXTBOX_Append(&fctx, (TEXTBOX_t *)tb_reload); //Append the very first element of the list in the flash.
-            TEXTBOX_DrawContext(&fctx);
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 0, 0, "Manage Snapshots"); // WK
+            UI_DrawButtons(tb_reload, RELOAD_NBTN);
+            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 4, 0, "Snapshots"); // WK
             Pmax = SCREENSHOT_SelectFileNames(12 * (Page - 1));
             if (11 > Pmax)
                 EndFlag = 1;
-            LCD_Rectangle(LCD_MakePoint(0, Line * 16 + 31), LCD_MakePoint(280, (Line % 12) * 16 + 16 + 32), CurvColor);
+            if (Line >= Pmax)
+                Line = Pmax ? Pmax - 1 : 0; // the last file was deleted
+            LCD_Rectangle(LCD_MakePoint(0, (Line % 12) * 16 + 31), LCD_MakePoint(280, (Line % 12) * 16 + 16 + 32), CurvColor);
             sprintf(str, "Page: %d", Page);
             FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 250, 235, str);
         }
@@ -347,8 +336,7 @@ void Reload_Proc(void)
             {
                 TRACK_Beep(1);
                 //Select
-                while (TOUCH_IsPressed())
-                    ;
+                TOUCH_WaitRelease();
 
                 idx = Line % 12;
                 LCD_Rectangle(LCD_MakePoint(0, idx * 16 + 31), LCD_MakePoint(280, idx * 16 + 16 + 32), BackGrColor);
@@ -449,17 +437,18 @@ static void DateTime(void)
 
     if (NoDate == 1)
         return;
-    if (RTCpresent)
-    {
-        getTime(&time, &second1, &AMPM1, 0);
-        getDate(&date);
+    if (!RTCpresent)
+    { // no clock: the build date and time in grey instead (one date on the screen only)
+        char ts[24];
+        snprintf(ts, sizeof ts, "%s", DatumDDMMYYYY ? BUILD_TIMESTAMP_D : BUILD_TIMESTAMP_US);
+        char *ut = strstr(ts, " UT");
+        if (ut)
+            *ut = 0;
+        FONT_Write(FONT_FRAN, LCD_GRAY, LCD_RGB(64, 64, 64), 220, 257, ts);
+        return;
     }
-    else
-    {
-
-        time = GetInternTime(&second1);
-        date = CFG_GetParam(CFG_PARAM_Date);
-    }
+    getTime(&time, &second1, &AMPM1, 0);
+    getDate(&date);
     mon = date % 10000;
     sprintf(text1, "%04d %02d %02d  ", (int)date / 10000, (int)mon / 100, (int)mon % 100);
     FONT_Write(FONT_FRAN, CurvColor, LCD_RGB(64, 64, 64), 220, 257, text1);
@@ -469,8 +458,6 @@ static void DateTime(void)
 }
 
 void Measure_LCR_Proc(void);
-void AudioDSP_Proc(void);
-void RecPlayAudio_Proc(void);
 
 #ifdef _DEBUG_UART
 extern void PrintOSLSize(void);
@@ -478,6 +465,44 @@ extern void PrintOSLSize(void);
 
 // ================================================================================================
 // Main window procedure (never returns)
+
+// The version at the bottom of the menu (where the web address goes)
+static void DrawVersion(void)
+{
+    const LCDColor bg = LCD_RGB(64, 64, 64);
+    LCD_FillRect(LCD_MakePoint(10, 257), LCD_MakePoint(10 + FONT_GetStrPixelWidth(FONT_FRAN, s_version), 257 + FONT_GetHeight(FONT_FRAN)), bg);
+    FONT_Write(FONT_FRAN, LCD_GRAY, bg, 10, 257, s_version);
+}
+
+// Ethernet status in place of the version text (bottom left) while the web
+// screen view is enabled. force: the screen was redrawn, draw it again.
+static void DrawNetStatus(int force)
+{
+    static uint32_t seq = 0xFFFFFFFFu;
+    static uint8_t shown;
+    const char *t = NET_StatusText();
+    if (!force && seq == NET_StatusSeq())
+        return;
+    seq = NET_StatusSeq();
+    if (!*t)
+    {
+        if (shown && !force) // just disabled: bring the version text back
+        {
+            LCD_BeginFrame();
+            LCD_FillRect(LCD_MakePoint(8, 255), LCD_MakePoint(216, 270), LCD_RGB(64, 64, 64));
+            DrawVersion();
+            LCD_EndFrame();
+        }
+        shown = 0;
+        return;
+    }
+    LCD_BeginFrame();
+    LCD_FillRect(LCD_MakePoint(8, 255), LCD_MakePoint(216, 270), LCD_RGB(64, 64, 64));
+    FONT_Write(FONT_FRAN, strncmp(t, "http", 4) == 0 ? UI_GOOD : LCD_GRAY, LCD_RGB(64, 64, 64), 10, 257, t);
+    LCD_EndFrame();
+    shown = 1;
+}
+
 void MainWnd(void)
 {
     //uint8_t i;
@@ -495,40 +520,19 @@ void MainWnd(void)
     //modified by KD8CEC
     //LCD_FillAll(LCD_BLACK);
     SetColours();
-    GetBS(CFG_GetParam(CFG_PARAM_PAN_F1) / 1000);
     //KD8CEC
     BSP_LCD_SelectLayer(1);
     LCD_ShowActiveLayerOnly();
 
-    LCD_DrawBitmap(LCD_MakePoint(0, 0), mainimg_bmp, mainimg_bmp_size);
+    LCD_DrawBitmap(LCD_MakePoint(0, 0), mainimg_bmp, mainimg_bmp_size); // Main screen bitmap
 
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
 
-    //Initialize textbox context
-    TEXTBOX_InitContext(&main_ctx);
-
-    //modified by KD8CEC
-
-    if (DatumDDMMYYYY)
-    {
-
-        //modified by KD8CEC
-        hbTimestamp = (TEXTBOX_t){.x0 = 27, .y0 = 257, .text = "" AAVERSION "," BUILD_TIMESTAMP_D, .font = FONT_FRAN, .fgcolor = LCD_GRAY, .bgcolor = LCD_RGB(64, 64, 64)};
-    }
-    else
-    {
-        hbTimestamp = (TEXTBOX_t){.x0 = 27, .y0 = 257, .text = "" AAVERSION "," BUILD_TIMESTAMP_US, .font = FONT_FRAN, .fgcolor = LCD_GRAY, .bgcolor = LCD_RGB(64, 64, 64)};
-    }
-    TEXTBOX_Append(&main_ctx, &hbTimestamp);
-
-    //Draw context
-    TEXTBOX_DrawContext(&main_ctx);
+    DrawVersion();
+    DrawNetStatus(1);
 
     PROTOCOL_Reset();
     InitVoltage();
-
-    FONT_Write(FONT_FRAN, LCD_WHITE, 0, 420, 9, AAVERSION_CECV);
 
     counter11 = 98;
 
@@ -542,6 +546,7 @@ void MainWnd(void)
             counter11 = 0;
         }
         Sleep(10); //for autosleep to work
+        DrawNetStatus(0);
 
         //KD8CEC
         LCDPoint pt;
@@ -552,8 +557,8 @@ void MainWnd(void)
             if (touchIndex > -1)
             {
                 TRACK_Beep(1);
-                while (TOUCH_IsPressed())
-                    ;
+
+                TOUCH_WaitRelease();
 
                 switch (touchIndex)
                 {
@@ -577,7 +582,7 @@ void MainWnd(void)
 
                 //LINE 2
                 case BTN_FIND:
-                    SPECTR_FindFreq();
+                   SPECTR_FindFreq();
                     break;
                 case BTN_QUARTZ:
                     Quartz_proc();
@@ -601,31 +606,48 @@ void MainWnd(void)
                     MenuSettings();
                     break;
                 case BTN_DSP:
-                    FFTWND_Proc();
+                    AUDIOFFT_Proc();
                     break;
 
                 case BTN_TRACKER: // S21
-                    Track_Proc();
+                   Track_Proc();
                     break;
 
                 case BTN_WSPR:
                     WeakSignal_Proc();
                     break;
+
+                case BTN_SSTV:
+                    SSTV_Proc();
+                    break;
+
+                case BTN_MORSE:
+                    MORSE_Proc();
+                    break;
+
+                case BTN_TETRIS:
+                    TETRIS_Proc();
+                    break;
+
+                case BTN_FLIP:
+                    Rotate();
+                    break;
+
+                case BTN_CUBE:
+                    CUBE_Proc();
+                    break;
                 }
 
-                while (TOUCH_IsPressed())
-                    ;
+                TOUCH_WaitRelease();
 
                 Sleep(50);
                 //Redraw main window
                 //BSP_LCD_SelectLayer(1);
                 LCD_DrawBitmap(LCD_MakePoint(0, 0), mainimg_bmp, mainimg_bmp_size);
-                TEXTBOX_DrawContext(&main_ctx);
+                DrawVersion();
                 //LCD_ShowActiveLayerOnly();
+                DrawNetStatus(1);
                 PROTOCOL_Reset();
-
-                //Write Version Number
-                FONT_Write(FONT_FRAN, LCD_WHITE, 0, 420, 9, AAVERSION_CECV);
 
                 Voltage(); //reduce delay time for display voltage information
                 DisplayVoltage();
@@ -642,167 +664,145 @@ void SetColours(void)
     if (ColourSelection == 1)
     { // Daylight
         BackGrColor = LCD_WHITE;
-        CurvColor = LCD_COLOR_DARKGREEN; // dark blue
+        CurvColor = LCD_COLOR_ORANGE; // dark blue
         TextColor = LCD_BLACK;
         Color1 = LCD_COLOR_DARKGREEN; //LCD_COLOR_DARKBLUE;
-        Color2 = LCD_COLOR_DARKGRAY;
-        Color3 = LCD_YELLOW;                 // -ham bands area at daylight
+        Color2 = LCD_COLOR_GRAY;
+        Color3 = LCD_MakeRGB(128, 255, 128); // -ham bands area at daylight
         Color4 = LCD_MakeRGB(128, 255, 128); //Light green
     }
     else
     { // Inhouse
         BackGrColor = LCD_BLACK;
-        CurvColor = LCD_COLOR_LIGHTGREEN;
+        CurvColor = LCD_COLOR_ORANGE;
         TextColor = LCD_WHITE;
         Color1 = LCD_COLOR_LIGHTBLUE;
         Color2 = LCD_COLOR_GRAY;
-        Color3 = LCD_MakeRGB(0, 0, 64); // very dark blue -ham bands area
+        Color3 = LCD_COLOR_DARKGREEN; // very dark blue -ham bands area
         Color4 = LCD_MakeRGB(0, 64, 0); // very dark green
     }
     CFG_SetParam(CFG_PARAM_Daylight, ColourSelection);
     CFG_Flush();
 }
 
-static void Daylight(void)
+//==============================================================================
+//            Settings branch, drawn with the common menu look (ui.h)
+//==============================================================================
+static int VoltageSample(void);
+
+// Battery at the right of the title bar
+static void BarBattery(void)
 {
-    ColourSelection = 1;
-    SetColours(); // includes "CFG_Flush"
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 240, 10, "  Daylight Colours   ");
+    if (Volt_max_Display != 0 && (!bat_hidden || bat_in_menu))
+        UI_Battery(VoltFloat, percent);
 }
 
-static void Inhouse(void)
+// Keeps the battery reading going inside a menu; 1 when there is a new value
+static int VoltageBar(void)
 {
-    ColourSelection = 0;
+    if (VoltageSample() > 0)
+    {
+        BarBattery();
+        return 1;
+    }
+    return 0;
+}
+
+static void WaitRelease(void)
+{
+    TOUCH_WaitRelease();
+}
+
+//------------------------------------------------------------------------------
+// Colours & Beep
+//------------------------------------------------------------------------------
+#define SEG_ROW_Y(r) (UI_TOP + 8 + (r) * 60)
+
+static void ColoursRow(int r)
+{
+    switch (r)
+    {
+    case 0:
+        UI_Segmented(SEG_ROW_Y(0), "Theme", "Daylight", "Inhouse", ColourSelection == 1 ? 0 : 1);
+        break;
+    case 1:
+        UI_Segmented(SEG_ROW_Y(1), "Lines", "Thin", "Fat", FatLines ? 1 : 0);
+        break;
+    default:
+        UI_Segmented(SEG_ROW_Y(2), "Beep", "Off", "On", BeepOn1 == 1 ? 1 : 0);
+        break;
+    }
+}
+
+static void Colours(void)
+{
+    UI_Button_t b[7];
+    b[0] = UI_BarButton(0, "BACK", UI_NORMAL);
+    for (int r = 0; r < 3; r++)
+    {
+        b[1 + 2 * r] = UI_SegButton(SEG_ROW_Y(r), 0);
+        b[2 + 2 * r] = UI_SegButton(SEG_ROW_Y(r), 1);
+    }
+
+    WaitRelease();
     SetColours();
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 240, 10, "  Inhouse Colours   ");
-}
-static void Fatlines(void)
-{
-    FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 20, 10, "  Fat Lines  ");
-    FatLines = true;
-    CFG_SetParam(CFG_PARAM_Fatlines, 1);
-    CFG_Flush();
-}
+    UI_Begin("Colours & Beep");
+    UI_DrawButton(&b[0], 0);
+    BarBattery();
+    for (int r = 0; r < 3; r++)
+        ColoursRow(r);
+    UI_TextC(FONT_FRAN, 0, UI_TOP + 190, UI_W, 16, "Changes are saved immediately", UI_SUB);
+    UI_End();
 
-static void Thinlines(void)
-{
-    FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 20, 10, "  Thin Lines ");
-    FatLines = false;
-    CFG_SetParam(CFG_PARAM_Fatlines, 0);
-    CFG_Flush();
-}
-
-static void BeepOn(void)
-{
-    if (CFG_GetParam(CFG_PARAM_BeepOn) == 0)
+    for (;;)
     {
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 240, 50, "  Beep On  ");
-        BeepOn1 = 1;
-        CFG_SetParam(CFG_PARAM_BeepOn, 1);
+        VoltageBar();
+        Sleep(0); //for autosleep to work
+        int i = UI_HitTest(b, 7);
+        if (i < 0)
+            continue;
+        switch (i)
+        {
+        case 0:
+            return;
+        case 1: // Daylight
+        case 2: // Inhouse
+            ColourSelection = (i == 1) ? 1 : 0;
+            SetColours(); // includes CFG_Flush
+            break;
+        case 3: // Thin
+        case 4: // Fat
+            FatLines = (i == 4);
+            CFG_SetParam(CFG_PARAM_Fatlines, FatLines ? 1 : 0);
+            CFG_Flush();
+            break;
+        default: // Beep Off / On
+            BeepOn1 = (i == 6) ? 1 : 0;
+            CFG_SetParam(CFG_PARAM_BeepOn, BeepOn1);
+            CFG_Flush();
+            break;
+        }
+        LCD_BeginFrame();
+        ColoursRow((i - 1) / 2);
+        LCD_EndFrame();
     }
-    else
-    {
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 240, 50, "  Beep Off ");
-        BeepOn1 = 0;
-        CFG_SetParam(CFG_PARAM_BeepOn, 0);
-    }
-    CFG_Flush();
 }
 
 static void Rotate(void)
 {
-    if (LCD_Get_Orientation() == 0)
-    {
-        LCD_Set_Orientation(1);
-    }
-    else
-    {
-        LCD_Set_Orientation(0);
-    }
+    LCD_Set_Orientation(LCD_Get_Orientation() == 0 ? 1 : 0);
     CFG_Flush();
-    rqExit1 = 1; // leave the menue
 }
 
-static void Exit1(void)
-{
-    rqExit1 = true;
-    InitVoltage();
-}
-
-static const TEXTBOX_t tb_col[] = {
-    (TEXTBOX_t){.x0 = XXa, .y0 = 50, .text = "Daylight", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = (void (*)(void))Daylight, .cbparam = 1, .next = (void *)&tb_col[1]},
-    (TEXTBOX_t){.x0 = XXa, .y0 = 100, .text = "Inhouse", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = (void (*)(void))Inhouse, .cbparam = 1, .next = (void *)&tb_col[2]},
-    (TEXTBOX_t){.x0 = XXa, .y0 = 150, .text = "Fat Lines", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = (void (*)(void))Fatlines, .cbparam = 1, .next = (void *)&tb_col[3]},
-    (TEXTBOX_t){.x0 = XXa, .y0 = 200, .text = "Thin Lines", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = (void (*)(void))Thinlines, .cbparam = 1, .next = (void *)&tb_col[4]},
-    (TEXTBOX_t){.x0 = XXa + 240, .y0 = 100, .text = "Beep On/Off", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = (void (*)(void))BeepOn, .cbparam = 1, .next = (void *)&tb_col[5]},
-    (TEXTBOX_t){
-        .x0 = 240,
-        .y0 = 200,
-        .text = "  Exit   ",
-        .font = FONT_FRANBIG,
-        .width = 200,
-        .height = 34,
-        .center = 1,
-        .border = 1,
-        .fgcolor = M_FGCOLOR,
-        .bgcolor = LCD_RED,
-        .cb = (void (*)(void))Exit1,
-        .cbparam = 1,
-    },
-};
-
-static void Colours(void)
-{
-
-    while (TOUCH_IsPressed())
-        ;
-    SetColours();
-    rqExit1 = false;
-    LCD_FillAll(LCD_COLOR_DARKGRAY);
-    TEXTBOX_CTX_t fctx;
-    if (ColourSelection == 0)
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 240, 10, "  Inhouse Colours   ");
-    else
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 240, 10, "  Daylight Colours   ");
-    if (FatLines == true)
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 20, 10, "  Fat Lines  ");
-    else
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 20, 10, "  Thin Lines ");
-    if (BeepOn1 == 1)
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 240, 50, "  Beep On  ");
-    else
-        FONT_Write(FONT_FRANBIG, LCD_BLACK, LCD_YELLOW, 240, 50, "  Beep Off ");
-
-    TEXTBOX_InitContext(&fctx);
-    TEXTBOX_Append(&fctx, (TEXTBOX_t *)tb_col); //Append the very first element of the list in the flash.
-                                                //It is enough since all the .next fields are filled at compile time.
-    TEXTBOX_DrawContext(&fctx);
-
-    for (;;)
-    {
-        Sleep(0); //for autosleep to work
-        if (TEXTBOX_HitTest(&fctx))
-        {
-            Sleep(50);
-            if (rqExit1)
-            {
-                rqExit1 = false;
-                while (TOUCH_IsPressed())
-                    ;
-                return;
-            }
-            Sleep(50);
-        }
-        Sleep(0);
-    }
-}
-
-#define COL3 380
-
+//------------------------------------------------------------------------------
+// Battery voltage
+//------------------------------------------------------------------------------
 void InitVoltage(void)
 {
-
-    Volt_max_Display = CFG_GetParam(CFG_PARAM_Volt_max_Display);
+    uint32_t vmax = CFG_GetParam(CFG_PARAM_Volt_max_Display);
+    bat_hidden = (vmax & BAT_HIDDEN_BIT) != 0 || vmax == 0;
+    vmax &= ~BAT_HIDDEN_BIT;
+    Volt_max_Display = vmax ? (int)vmax : 4000;
     Volt_min_Display = CFG_GetParam(CFG_PARAM_Volt_min_Display);
     Volt_max_Factor = CFG_GetParam(CFG_PARAM_Volt_max_Factor);
     if (Volt_max_Factor == 0)
@@ -816,253 +816,195 @@ void InitVoltage(void)
 //KD8CEC : for Visible Voltage indicator from hidden by other screen
 void DisplayVoltage()
 {
-    char text1[60];
-    LCDColor vbg;
+    // battery icon and voltage on black, bottom right of the main screen
+    if (bat_hidden || Volt_max_Display == 0 || VoltFloat <= 0.f)
+        return; // battery display hidden, or no reading yet
+    LCD_BeginFrame();
+    LCD_FillRect(LCD_MakePoint(372, 255), LCD_MakePoint(475, 270), LCD_RGB(64, 64, 64));
+    UI_BatteryAt(442, 257, VoltFloat, percent, LCD_RGB(64, 64, 64), percent <= 25 ? UI_WARN : UI_TXT);
+    LCD_EndFrame();
+}
 
-    //Modified by KD8CEC for users request
-    //sprintf(text1,"%5.2fV %3f", VoltFloat, percent);
-    //strcat(text1,"%");
-    //sprintf(text1,"%5.2fV %3.0f%% ", VoltFloat, percent);
-    //2019.03.26 removed % mark
-    sprintf(text1, "%5.2fV %3.0f ", VoltFloat, percent);
+// Accumulate one ADC reading. Returns 1 when a new averaged value is ready,
+// 0 when not yet, -1 when the display is off or the ADC failed.
+static int VoltageSample(void)
+{
+    int VoltRaw;
+    if (Volt_max_Display == 0)
+        return -1;
 
-    //vbg=BackGrColor;
-    vbg = LCD_RGB(64, 64, 64); //
+    cntr++;
+    VoltRaw = UB_ADC3_SINGLE_Read_MW(ADC_PF9);
+    if (VoltRaw <= 0)
+        return -1;
+    BattVoltage += VoltRaw;
+    if (cntr < CountMax)
+        return 0;
 
-    if (percent <= 25)
-    {
-        vbg = LCD_RED;
-    }
-    else if (percent <= 50)
-    {
-        vbg = LCD_RGB(127, 127, 0); //LCD_YELLOW
-    }
+    Batt = BattVoltage / CountMax;             // value for calibration
+    VoltFloat = (float)Batt / Volt_max_Factor; //614.f  563.0f
+    cntr = 0;
+    CountMax = 3200;
+    BattVoltage = 0;
 
-    FONT_Write(FONT_FRAN, TextColor, vbg, 399, 257, text1);
+    if (VoltFloat > (float)Volt_max_Display / 1000.0f)
+        percent = 100;
+    else
+        percent = (int)100.f * ((1000.f * VoltFloat - (float)Volt_min_Display) / (Volt_max_Display - Volt_min_Display));
+    return 1;
 }
 
 //KD8CEC : RESIZE FONT AND CHANGE POSITION
 void Voltage(void)
 {
-    char text1[10];
-    int VoltRaw;
     if (Volt_max_Display == 0)
         return;
-
-    cntr++;
-    VoltRaw = UB_ADC3_SINGLE_Read_MW(ADC_PF9);
-
-    if (VoltRaw <= 0)
-    {
-        sprintf(text1, "Error: %d ", VoltRaw);
-        FONT_Write(FONT_FRAN, TextColor, LCD_RED, 340, 230, text1);
-        return;
-    }
-    BattVoltage += VoltRaw;
-    if (cntr >= CountMax)
-    {
-        Batt = BattVoltage / CountMax;             // value for calibration
-        VoltFloat = (float)Batt / Volt_max_Factor; //614.f  563.0f
-        cntr = 0;
-        CountMax = 3200,
-        BattVoltage = 0;
-
-        if (VoltFloat > (float)Volt_max_Display / 1000.0f)
-        {
-            percent = 100;
-        }
-        else
-            //percent=(int)(VoltFloat*100.f-300.f);
-            percent = (int)100.f * ((1000.f * VoltFloat - (float)Volt_min_Display) / (Volt_max_Display - Volt_min_Display));
-
+    int r = VoltageSample();
+    if (r > 0)
         DisplayVoltage();
+    else if (r < 0 && !bat_hidden)
+    {
+        char text1[16];
+        sprintf(text1, "ADC error ");
+        FONT_Write(FONT_FRAN, TextColor, LCD_RED, 340, 230, text1);
     }
 }
 
-void minus10(void)
+#define BAT_CW ((UI_W - 2 * UI_M - UI_G) / 2)
+#define BAT_STEP_W ((UI_W - 2 * UI_M - 5 * UI_G) / 6)
+#define BAT_INFO_Y (UI_TOP + 128)
+
+static int bat_sel; // 0: full (max) voltage, 1: empty (min) voltage
+
+static void BatCard(int i)
 {
-    while (TOUCH_IsPressed())
-        ;
-    if (VoltCase == 1)
-        Volt_max_Display -= 10;
+    char txt[16];
+    int x = UI_M + i * (BAT_CW + UI_G);
+    UI_Box(x, UI_TOP, BAT_CW, 64, UI_TILE, i == bat_sel ? UI_ACC : UI_EDGE, i == bat_sel ? 2 : 1);
+    UI_Text(FONT_FRAN, x + 12, UI_TOP + 6, i ? "Empty (Min V)" : "Full (Max V)", UI_SUB);
+    sprintf(txt, "%.3f V", (float)(i ? Volt_min_Display : Volt_max_Display) / 1000.f);
+    UI_Text(FONT_FRANBIG, x + 12, UI_TOP + 24, txt, i == bat_sel ? UI_ACC : UI_TXT);
+}
+
+static void BatInfo(const char *note)
+{
+    char txt[48];
+    LCD_FillRect(LCD_MakePoint(UI_M, BAT_INFO_Y), LCD_MakePoint(UI_W - 1 - UI_M, BAT_INFO_Y + 16), UI_BG);
+    if (note)
+    {
+        UI_Text(FONT_FRAN, UI_M + 4, BAT_INFO_Y, note, UI_ACC);
+        return;
+    }
+    if (VoltFloat > 0.0f && Volt_max_Display != 0)
+        sprintf(txt, "Measured %.2f V    factor %d", VoltFloat, Volt_max_Factor);
     else
-        Volt_min_Display -= 10;
-}
-void minus100(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    if (VoltCase == 1)
-        Volt_max_Display -= 100;
-    else
-        Volt_min_Display -= 100;
-}
-void minus1000(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    if (VoltCase == 1)
-        Volt_max_Display -= 1000;
-    else
-        Volt_min_Display -= 1000;
+        sprintf(txt, "Measured  ---    factor %d", Volt_max_Factor);
+    UI_Text(FONT_FRAN, UI_M + 4, BAT_INFO_Y, txt, UI_SUB);
 }
 
-void plus10(void)
+// Hide / Show battery button, label after the current state
+static void BatHideButton(UI_Button_t *b)
 {
-    while (TOUCH_IsPressed())
-        ;
-    if (VoltCase == 1)
-        Volt_max_Display += 10;
-    else
-        Volt_min_Display += 10;
-}
-void plus100(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    if (VoltCase == 1)
-        Volt_max_Display += 100;
-    else
-        Volt_min_Display += 100;
-}
-void plus1000(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    if (VoltCase == 1)
-        Volt_max_Display += 1000;
-    else
-        Volt_min_Display += 1000;
+    b->label = bat_hidden ? "Show battery" : "Hide battery";
+    b->sub = bat_hidden ? "Show the voltage on the screens" : "Turn the voltage display off";
+    b->flags = bat_hidden ? 0 : UI_F_SUBWARN;
 }
 
-void VoltCase1(void)
+static void BatSave(void)
 {
-    while (TOUCH_IsPressed())
-        ;
-    VoltCase = 1;
-    LCD_Rectangle(LCD_MakePoint(COL1, 160), LCD_MakePoint(COL1 + 200, 160 + 34), LCD_RED);
-    LCD_Rectangle(LCD_MakePoint(COL2, 160), LCD_MakePoint(COL2 + 200, 160 + 34), LCD_YELLOW);
+    CFG_SetParam(CFG_PARAM_Volt_max_Display, (uint32_t)Volt_max_Display | (bat_hidden ? BAT_HIDDEN_BIT : 0));
+    CFG_SetParam(CFG_PARAM_Volt_min_Display, Volt_min_Display);
+    CFG_Flush();
 }
-void VoltCase2(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    VoltCase = 2;
-    LCD_Rectangle(LCD_MakePoint(COL1, 160), LCD_MakePoint(COL1 + 200, 160 + 34), LCD_YELLOW);
-    LCD_Rectangle(LCD_MakePoint(COL2, 160), LCD_MakePoint(COL2 + 200, 160 + 34), LCD_RED);
-}
-
-static int rqExit3;
-
-static void Exit3(void)
-{
-    rqExit3 = 1;
-    InitVoltage();
-}
-
-void ShowVoltage(void)
-{
-    char str1[30];
-
-    sprintf(str1, "MaxV: %.3f ", (float)Volt_max_Display / 1000.f);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 120, 10, str1);
-
-    sprintf(str1, "MinV: %.3f ", (float)Volt_min_Display / 1000.f);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 120, 45, str1); //60
-    sprintf(str1, "MaxFact: %d ", Volt_max_Factor);
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 120, 80, str1);
-
-    if (Volt_max_Display == 0)
-        LCD_Rectangle(LCD_MakePoint(COL2, 210), LCD_MakePoint(COL2 + 240, 210 + 34), LCD_RED);
-    else
-        LCD_Rectangle(LCD_MakePoint(COL2, 210), LCD_MakePoint(COL2 + 240, 210 + 34), LCD_YELLOW);
-}
-
-void VoltOff(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    CFG_SetParam(CFG_PARAM_Volt_max_Display, 0);
-    Volt_max_Display = 0;
-    ShowVoltage();
-    Sleep(2000);
-    rqExit3 = 1;
-}
-
-void SetMax(void)
-{
-    while (TOUCH_IsPressed())
-        ;
-    Volt_max_Factor = (int)((float)Batt * 1000.f / Volt_max_Display);
-    CFG_SetParam(CFG_PARAM_Volt_max_Factor, Volt_max_Factor);
-    ShowVoltage();
-    LCD_Rectangle(LCD_MakePoint(110, 110), LCD_MakePoint(330, 144), LCD_RED);
-    Sleep(2000);
-    rqExit3 = 1;
-}
-
-static const TEXTBOX_t volt_menu[] = {
-    (TEXTBOX_t){.x0 = COL1, .y0 = 10, .text = " -0.01 ", .font = FONT_FRANBIG, .width = 90, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = minus10, .cbparam = 1, .next = (void *)&volt_menu[1]},
-    (TEXTBOX_t){.x0 = COL3, .y0 = 10, .text = " +0.01 ", .font = FONT_FRANBIG, .width = 90, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = plus10, .cbparam = 1, .next = (void *)&volt_menu[2]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 60, .text = " -0.1 ", .font = FONT_FRANBIG, .width = 90, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = minus100, .cbparam = 1, .next = (void *)&volt_menu[3]},
-    (TEXTBOX_t){.x0 = COL3, .y0 = 60, .text = " +0.1 ", .font = FONT_FRANBIG, .width = 90, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = plus100, .cbparam = 1, .next = (void *)&volt_menu[4]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 110, .text = " -1.0 ", .font = FONT_FRANBIG, .width = 90, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = minus1000, .cbparam = 1, .next = (void *)&volt_menu[5]},
-    (TEXTBOX_t){.x0 = COL3, .y0 = 110, .text = " +1.0 ", .font = FONT_FRANBIG, .width = 90, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = plus1000, .cbparam = 1, .next = (void *)&volt_menu[6]},
-    (TEXTBOX_t){.x0 = 110, .y0 = 110, .text = "Set Max Value", .font = FONT_FRANBIG, .width = 220, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = SetMax, .cbparam = 1, .next = (void *)&volt_menu[7]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 160, .text = " Volt Max Displ  ", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = VoltCase1, .cbparam = 1, .next = (void *)&volt_menu[8]},
-    (TEXTBOX_t){.x0 = COL2, .y0 = 160, .text = " Volt Min Displ ", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = VoltCase2, .cbparam = 1, .next = (void *)&volt_menu[9]},
-    (TEXTBOX_t){.x0 = COL2, .y0 = 210, .text = "Voltage Display Off", .font = FONT_FRANBIG, .width = 240, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = VoltOff, .cbparam = 1, .next = (void *)&volt_menu[10]},
-    (TEXTBOX_t){
-        .x0 = COL1,
-        .y0 = 210,
-        .text = " Main Menu ",
-        .font = FONT_FRANBIG,
-        .width = 200,
-        .height = 34,
-        .center = 1,
-        .border = 1,
-        .fgcolor = M_FGCOLOR,
-        .bgcolor = LCD_RED,
-        .cb = (void (*)(void))Exit3,
-        .cbparam = 1,
-    },
-};
 
 static void MenuAccu(void)
 {
-    while (TOUCH_IsPressed())
-        ;
-    rqExit3 = 0;
-    VoltCase = 0;
-    LCD_FillAll(LCD_BLACK);
-    TEXTBOX_InitContext(&menu3_ctx);
-    TEXTBOX_Append(&menu3_ctx, (TEXTBOX_t *)volt_menu);
-    TEXTBOX_DrawContext(&menu3_ctx);
-    Volt_max_Display = CFG_GetParam(CFG_PARAM_Volt_max_Display);
-    Volt_min_Display = CFG_GetParam(CFG_PARAM_Volt_min_Display);
-    ShowVoltage();
+    static const int step[6] = {-1000, -100, -10, 10, 100, 1000};
+    static const char *const step_txt[6] = {"-1.0", "-0.1", "-0.01", "+0.01", "+0.1", "+1.0"};
+    UI_Button_t b[11];
+
+    b[0] = UI_BarButton(0, "BACK", UI_NORMAL);
+    for (int i = 0; i < 2; i++)
+        b[1 + i] = (UI_Button_t){.x = UI_M + i * (BAT_CW + UI_G), .y = UI_TOP, .w = BAT_CW, .h = 64, .flags = UI_F_HIDDEN};
+    for (int i = 0; i < 6; i++)
+        b[3 + i] = (UI_Button_t){.x = UI_M + i * (BAT_STEP_W + UI_G), .y = UI_TOP + 74, .w = BAT_STEP_W, .h = 44,
+                                 .label = step_txt[i], .flags = UI_F_CENTER, .repeat = 60};
+    b[9] = (UI_Button_t){.x = UI_M, .y = UI_TOP + 152, .w = BAT_CW, .h = 58,
+                         .label = "Calibrate full", .sub = "Battery is fully charged now"};
+    b[10] = (UI_Button_t){.x = UI_M + BAT_CW + UI_G, .y = UI_TOP + 152, .w = BAT_CW, .h = 58};
+
+    WaitRelease();
+    InitVoltage();
+    bat_in_menu = 1;
+    BatHideButton(&b[10]);
+    bat_sel = 0;
+    UI_Begin("Battery");
+    UI_DrawButtons(b, 11);
+    BatCard(0);
+    BatCard(1);
+    BatInfo(0);
+    BarBattery();
+    UI_End();
+
     for (;;)
     {
+        if (VoltageBar() > 0)
+            BatInfo(0);
         Sleep(0); //for autosleep to work
-        if (TEXTBOX_HitTest(&menu3_ctx))
-        {
-            Sleep(0);
-            ShowVoltage();
-            if (rqExit3 == 1)
-            {
-                rqExit3 = 0;
-                CFG_SetParam(CFG_PARAM_Volt_max_Display, Volt_max_Display);
-                CFG_SetParam(CFG_PARAM_Volt_min_Display, Volt_min_Display);
-                CFG_Flush();
-                rqExitR = true;
-                return;
-            }
-            Sleep(50);
+        int i = UI_HitTest(b, 11);
+        if (i < 0)
+            continue;
+        if (i == 0)
+        { // Back: keep the values
+            BatSave();
+            bat_in_menu = 0;
+            InitVoltage();
+            return;
         }
-        Sleep(0);
+        LCD_BeginFrame();
+        if (i <= 2)
+        {
+            bat_sel = i - 1;
+            BatCard(0);
+            BatCard(1);
+        }
+        else if (i <= 8)
+        {
+            int *v = bat_sel ? &Volt_min_Display : &Volt_max_Display;
+            *v += step[i - 3];
+            if (*v < 0)
+                *v = 0;
+            if (*v > 30000)
+                *v = 30000;
+            BatCard(bat_sel);
+        }
+        else if (i == 9)
+        {
+            if (Batt <= 0 || Volt_max_Display <= 0)
+                BatInfo("No battery reading yet - set Full first and wait a moment");
+            else
+            {
+                Volt_max_Factor = (int)((float)Batt * 1000.f / Volt_max_Display);
+                CFG_SetParam(CFG_PARAM_Volt_max_Factor, Volt_max_Factor);
+                CFG_Flush();
+                BatInfo("Full voltage calibrated");
+            }
+        }
+        else
+        { // Hide / Show battery: switch, save at once, stay in the menu
+            bat_hidden = !bat_hidden;
+            BatSave();
+            BatHideButton(&b[10]);
+            UI_DrawButton(&b[10], 0);
+            BatInfo(bat_hidden ? "Battery hidden on the other screens" : "Battery shown on the screens");
+        }
+        LCD_EndFrame();
     }
 }
 
+//------------------------------------------------------------------------------
+// Date / Time
+//------------------------------------------------------------------------------
 extern uint32_t NumKeypad(uint32_t initial, uint32_t min_value, uint32_t max_value, const char *header_text);
 
 bool TestRTCpresent(void)
@@ -1091,12 +1033,11 @@ static void MenuRTC(void)
 { // Date/Time real time clock
     uint32_t date3, time3;
     short AMPM;
-    char txt[20];
+    char txt[24];
     int k;
     uint8_t second = 0;
 
-    while (TOUCH_IsPressed())
-        ; // wait for release
+    WaitRelease();
     if (NoDate == 1)
         date = 20181001;
     else if (!TestRTCpresent())
@@ -1115,15 +1056,13 @@ static void MenuRTC(void)
             time3 = 1200;
         time = time3;
     }
-    LCD_FillAll(LCD_BLACK);
     date3 = NumKeypad(date, 19800101, 20801231, "Date");
     if (date3 != 0)
-        date = date3; // Cancel ??
+        date = date3;
     else
-    {
-        CFG_SetParam(CFG_PARAM_Date, date3); // no date
-        CFG_Flush();                         // write config data into file
-        rqExitR = 1;                         // back to main menu
+    { // Cancel: no date
+        CFG_SetParam(CFG_PARAM_Date, date3);
+        CFG_Flush();
         return;
     }
     if (RTCpresent)
@@ -1140,6 +1079,8 @@ static void MenuRTC(void)
         SetInternTime(time);
     }
 
+    UI_Begin("Date/Time");
+    UI_End();
     for (k = 0; k < 2; k++)
     {
         if (RTCpresent == 1)
@@ -1151,122 +1092,178 @@ static void MenuRTC(void)
         {
             time = GetInternTime(&second);
         }
-        sprintf(txt, "Time: %04d : %02d ", (int)time, (int)second);
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 240, 80, txt);
-        sprintf(txt, "Date: %08d ", (int)date);
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 240, 120, txt);
+        LCD_BeginFrame();
+        UI_Box(UI_M, UI_TOP, UI_W - 2 * UI_M, 104, UI_TILE, UI_EDGE, 1);
+        UI_Text(FONT_FRAN, UI_M + 12, UI_TOP + 6, "Clock set to", UI_SUB);
+        sprintf(txt, "%02d:%02d:%02d", (int)time / 100, (int)time % 100, (int)second);
+        UI_Text(FONT_FRANBIG, UI_M + 12, UI_TOP + 26, txt, UI_ACC);
+        sprintf(txt, "%04d-%02d-%02d", (int)date / 10000, (int)(date / 100) % 100, (int)date % 100);
+        UI_Text(FONT_FRANBIG, UI_M + 12, UI_TOP + 62, txt, UI_TXT);
+        LCD_EndFrame();
         Sleep(1000);
     }
 
     CFG_SetParam(CFG_PARAM_Date, date);
     CFG_SetParam(CFG_PARAM_Time, time);
     CFG_Flush(); // write config data into file
-    rqExitR = 1; // back to main menu
 }
 
-static const TEXTBOX_t tb_menu1[] = {
-    (TEXTBOX_t){.x0 = COL1, .y0 = 10, .text = " Colours/Beep ", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Colours, .cbparam = 1, .next = (void *)&tb_menu1[1]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 60, .text = " Configuration ", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = CFG_ParamWnd, .cbparam = 1, .next = (void *)&tb_menu1[2]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 110, .text = " Calibration  ", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = MenuCalibration, .cbparam = 1, .next = (void *)&tb_menu1[3]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 160, .text = " DSP ", .font = FONT_FRANBIG, .width = 200, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = FFTWND_Proc, .cbparam = 1, .next = (void *)&tb_menu1[4]},
-    (TEXTBOX_t){.x0 = COL2, .y0 = 10, .text = " Accu Settings ", .font = FONT_FRANBIG, .width = 210, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = MenuAccu, .cbparam = 1, .next = (void *)&tb_menu1[5]},
-    (TEXTBOX_t){.x0 = COL2, .y0 = 60, .text = " Date/Time ", .font = FONT_FRANBIG, .width = 210, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = MenuRTC, .cbparam = 1, .next = (void *)&tb_menu1[6]},
-
-    (TEXTBOX_t){.x0 = COL2, .y0 = 110, .text = "Manage SnapShot", .font = FONT_FRANBIG, .width = 210, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Reload_Proc, .cbparam = 1, .next = (void *)&tb_menu1[7]},
-
-    (TEXTBOX_t){.x0 = COL2, .y0 = 160, .text = "USB HS Transfer", .font = FONT_FRANBIG, .width = 210, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = USBD_Proc, .cbparam = 1, .next = (void *)&tb_menu1[8]},
-
-    (TEXTBOX_t){.x0 = COL2, .y0 = 210, .text = " Flip Screen ", .font = FONT_FRANBIG, .width = 210, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Rotate, .cbparam = 1, .next = (void *)&tb_menu1[9]},
-
-    (TEXTBOX_t){
-        .x0 = COL1,
-        .y0 = 210,
-        .text = " Main Menu ",
-        .font = FONT_FRANBIG,
-        .width = 200,
-        .height = 34,
-        .center = 1,
-        .border = 1,
-        .fgcolor = M_FGCOLOR,
-        .bgcolor = LCD_RED,
-        .cb = (void (*)(void))Exit,
-        .cbparam = 1,
-    },
-};
+//------------------------------------------------------------------------------
+// Settings menu
+//------------------------------------------------------------------------------
+static const char *const set_lbl[5] = {"Colours", "Config", "Calibration",
+                                       "Battery", "Date/Time"};
+static const char *const set_sub[5] = {"Theme, lines, beep", "All parameters", "OSL, HW, S21, Fmax",
+                                       "Voltage display", "Clock setting"};
 
 static void MenuSettings(void)
 {
-    while (TOUCH_IsPressed())
-        ;
-    rqExit1 = false;
-    LCD_FillAll(LCD_BLACK);
-    //Initialize textbox context
-    TEXTBOX_InitContext(&menu1_ctx);
-    //HW calibration menu
-    TEXTBOX_Append(&menu1_ctx, (TEXTBOX_t *)tb_menu1);
-    TEXTBOX_DrawContext(&menu1_ctx);
+    UI_Button_t b[6];
+    b[0] = UI_BarButton(0, "BACK", UI_NORMAL);
+    for (int i = 0; i < 5; i++)
+        b[1 + i] = (UI_Button_t){.x = UI_TILE_X(i % 3), .y = UI_TILE_Y(i / 3), .w = UI_TILE_W, .h = UI_TILE_H,
+                                 .label = set_lbl[i], .sub = set_sub[i]};
+
+    WaitRelease();
     InitVoltage();
     for (;;)
     {
-        Voltage();
-        Sleep(0); //for autosleep to work
-        if (TEXTBOX_HitTest(&menu1_ctx))
+        UI_Begin("Settings");
+        UI_DrawButtons(b, 6);
+        BarBattery();
+        UI_End();
+
+        int i;
+        do
         {
-            Sleep(0);
-            LCD_FillAll(LCD_BLACK);
-            TEXTBOX_DrawContext(&menu1_ctx);
-            if (rqExitR)
-            {
-                rqExitR = false;
-                return;
-            }
-            Sleep(50);
+            VoltageBar();
+            Sleep(0); //for autosleep to work
+            i = UI_HitTest(b, 6);
+        } while (i < 0);
+
+        switch (i)
+        {
+        case 0:
+            return;
+        case 1:
+            Colours();
+            break;
+        case 2:
+            CFG_ParamWnd();
+            break;
+        case 3:
+            MenuCalibration();
+            break;
+        case 4:
+            MenuAccu();
+            break;
+        default:
+            MenuRTC();
+            break;
         }
-        Sleep(0);
+        rqExitR = 0; // sub screens return here, not to the main menu
+        WaitRelease();
+        InitVoltage();
     }
 }
 
+//------------------------------------------------------------------------------
+// Oscillator test
+//------------------------------------------------------------------------------
 static uint32_t SImax, fmax, f5;
-char str1[60];
+static int osc_phase;  // 0..5, for the progress bar
+static int osc_cancel; // CANCEL touched during the test
+static UI_Button_t s_oscBtn[2];
+#define OSC_TOP_F 300000000ul // highest frequency tried on the fundamental
+#define OSC_PASS_Y (UI_TOP + 78)
 
+static void OscProgress(const char *freq, int ok, float progress)
+{
+    int w = UI_W - 2 * UI_M;
+    LCD_BeginFrame();
+    UI_Box(UI_M, UI_TOP, w, 70, UI_TILE, UI_EDGE, 1);
+    UI_Text(FONT_FRAN, UI_M + 12, UI_TOP + 6, "Searching the highest working frequency...", UI_SUB);
+    UI_Text(FONT_FRANBIG, UI_M + 12, UI_TOP + 24, freq, UI_TXT);
+    UI_Text(FONT_FRANBIG, UI_W - UI_M - 150, UI_TOP + 24, ok ? "Signal OK" : "No signal", ok ? UI_GOOD : UI_WARN);
+    if (progress < 0.f)
+        progress = 0.f;
+    if (progress > 1.f)
+        progress = 1.f;
+    LCD_FillRect(LCD_MakePoint(UI_M + 12, UI_TOP + 60), LCD_MakePoint(UI_W - UI_M - 12, UI_TOP + 63), UI_EDGE);
+    LCD_FillRect(LCD_MakePoint(UI_M + 12, UI_TOP + 60), LCD_MakePoint(UI_M + 12 + (int)((w - 24) * progress), UI_TOP + 63), UI_ACC);
+    LCD_EndFrame();
+}
+
+// Result line n (0..3) in the "Passes" box
+// Last frequency with a signal, MHz rounded: f_end is the first failing point (or past the range)
+static int osc_mhz(uint32_t f_end, uint32_t step)
+{
+    return (int)((f_end - step + 500000) / 1000000);
+}
+
+static void OscPassLine(int n, const char *txt)
+{
+    UI_Text(FONT_FRAN, UI_M + 12, OSC_PASS_Y + 4 + 16 * n, txt, UI_TXT);
+}
+
+// CANCEL touched? (polled during the test, which takes tens of seconds)
+static int osc_check_cancel(void)
+{
+    LCDPoint pt;
+    if (!osc_cancel && TOUCH_Poll(&pt) && UI_FindButton(s_oscBtn, 2, pt) == 0)
+        osc_cancel = 1;
+    return osc_cancel;
+}
+
+static void osc_pause(uint32_t ms)
+{
+    for (uint32_t t = 0; t < ms && !osc_check_cancel(); t += 20)
+        Sleep(20);
+}
+
+// Steps up from f_begin until there is no signal
 uint32_t TestLoopOsci(uint32_t f_begin, uint32_t f_stop)
 {
     uint32_t fhz1, step;
-    unsigned char liney;
-    if (f_begin > 600000000)
+    char txt[24];
+
+    step = (f_begin > 600000000) ? 5000000 : 1000000;
+    for (fhz1 = f_begin; fhz1 <= f_stop && !osc_check_cancel(); fhz1 += step)
     {
-        step = 5000000;
-        liney = 100;
-    }
-    else
-    {
-        step = 1000000;
-        liney = 40;
-    }
-    for (fhz1 = f_begin; fhz1 <= f_stop; fhz1 += step)
-    {
-        GEN_SetMeasurementFreq(fhz1);
-        sprintf(str1, "Fosc : %d MHz", (int)(fhz1 / 1000000));
-        FONT_Write(FONT_FRANBIG, CurvColor, BackGrColor, 0, liney, str1);
-        Sleep(20);
+        GEN_SetMeasurementFreq(fhz1); // waits for the PLL lock, as every measurement
         DSP_Measure2();
-        //if (DSP_MeasuredMagVmv() > 1.f)
-        if (DSP_MeasuredMagVmv() > 0.3f) // was 0.3
-            FONT_Write(FONT_FRAN, Color1, BackGrColor, 0, 160, "Signal OK   ");
-        else
-        {
-            FONT_Write(FONT_FRAN, Color1, BackGrColor, 0, 160, "No Signal ");
+        int ok = DSP_MeasuredMagVmv() > 0.3f;
+        float pr = ((float)osc_phase + (float)(fhz1 - f_begin) / (float)(f_stop - f_begin + 1)) / 6.0f;
+        sprintf(txt, "Fosc  %d MHz", (int)(fhz1 / 1000000));
+        OscProgress(txt, ok, pr);
+        if (!ok)
             break;
-        }
     }
+    osc_phase++;
     return fhz1;
+}
+
+// New limits change the OSL tables and the harmonic used: as Config does for Band FMAX,
+// the analyzer restarts and the calibrations have to be repeated
+static int osc_changes(void)
+{
+    return fmax != SImax || f5 != CFG_GetParam(CFG_PARAM_BAND_FMAX);
 }
 
 void hit_save1(void)
 {
+    const int changed = osc_changes();
     CFG_SetParam(CFG_PARAM_SI5351_MAX_FREQ, fmax);
     CFG_SetParam(CFG_PARAM_BAND_FMAX, f5);
     CFG_Flush();
+    if (changed)
+    {
+        WARNING("Calibrate again", "Si5351 max freq and the band limit changed.\n"
+                                   "Repeat the HW, OSL, S21 and L/C calibration.\n"
+                                   "The analyzer restarts now.");
+        Sleep(200);
+        NVIC_SystemReset();
+    }
     rqExit = 1;
 }
 void hit_ex1(void)
@@ -1278,54 +1275,77 @@ void hit_ex1(void)
 
 uint32_t SI5351_MAX_FREQ[] = {160000000, 200000000, 260000000, 270000000, 280000000, 290000000, 300000000};
 
-TEXTBOX_t hbEx1 = (TEXTBOX_t){.x0 = 10, .y0 = 200, .text = " Cancel and exit ", .font = FONT_FRANBIG, .fgcolor = LCD_BLUE, .bgcolor = LCD_YELLOW, .cb = hit_ex1};
-TEXTBOX_t hbSave1 = (TEXTBOX_t){.x0 = 300, .y0 = 200, .text = " Save and exit ", .font = FONT_FRANBIG, .fgcolor = LCD_RGB(128, 128, 128), .bgcolor = LCD_RGB(64, 64, 64), .cb = hit_save1};
-
 void OsciTest(void)
-{ // ************************************************************************************************
-    uint32_t fmax1, fmax2, fmax3, k;
+{
+    static const char *const pname[3] = {"1st pass", "2nd pass", "3rd pass"};
+    uint32_t fm[3], f5m[3], k;
+    const uint32_t h = CFG_GetParam(CFG_PARAM_HARM7) ? 7 : 5; // harmonic for the band limit (Config "7th harmonic")
+    char txt[64];
+
+    s_oscBtn[0] = UI_BarButton(0, "CANCEL", UI_NORMAL);
+    s_oscBtn[1] = UI_BarButton(1, "Save", UI_PRIMARY);
+    s_oscBtn[1].flags |= UI_F_OFF; // until there is a result
+
     rqExit = 0;
-    while (TOUCH_IsPressed())
-        ;
-    TEXTBOX_InitContext(&osci_ctx);
-    TEXTBOX_Append(&osci_ctx, &hbEx1);
-    TEXTBOX_Append(&osci_ctx, &hbSave1);
-    LCD_FillAll(LCD_BLACK);
-    TEXTBOX_DrawContext(&osci_ctx);
+    osc_cancel = 0;
+    WaitRelease();
+    UI_Begin("Oscillator Test");
+    UI_DrawButtons(s_oscBtn, 2);
+    UI_Box(UI_M, OSC_PASS_Y, UI_W - 2 * UI_M, 70, UI_TILE, UI_EDGE, 1);
+    UI_TextC(FONT_FRAN, 0, UI_TOP + 204, UI_W, 16, "Save stores the limits, CANCEL keeps the old ones", UI_SUB);
+    UI_End();
+    osc_phase = 0;
+    OscProgress("Fosc  ---", 1, 0.f);
+
     GEN_Init();
     SImax = CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ);
-    CFG_SetParam(CFG_PARAM_SI5351_MAX_FREQ, 300000000);
-    fmax1 = TestLoopOsci(200000000, 300000000);
-    Sleep(2000);
-    fmax2 = TestLoopOsci((fmax1 * 9) / 10, 300000000);
-    Sleep(2000);
-    fmax3 = TestLoopOsci((fmax2 * 9) / 10, 300000000);
-    Sleep(2000);
-    if (fmax2 > fmax3)
-        fmax = fmax3; //
-    else
-        fmax = fmax2;
-    if (fmax1 < fmax)
-        fmax = fmax1;
-    fmax -= 2000000;
-    if (fmax > 290000000)
-        fmax = 290000000;
-    fmax1 = TestLoopOsci((fmax / 2) * 9, 5 * fmax);
-    Sleep(2000);
-    fmax2 = TestLoopOsci((fmax / 2) * 9, 5 * fmax);
-    Sleep(2000);
-    fmax3 = TestLoopOsci((fmax / 2) * 9, 5 * fmax);
-    Sleep(2000);
-    if (fmax1 < fmax2)
-        f5 = fmax1;
-    else
-        f5 = fmax2; //calculate the minimum
-    if (fmax3 < f5)
-        f5 = fmax3;
+    CFG_SetParam(CFG_PARAM_SI5351_MAX_FREQ, OSC_TOP_F);
+    // Fundamental: 3 passes, each from 90 % of the previous result
+    uint32_t start = 200000000;
+    for (int p = 0; p < 3 && !osc_cancel; p++)
+    {
+        fm[p] = TestLoopOsci(start, OSC_TOP_F);
+        if (osc_cancel)
+            break;
+        snprintf(txt, sizeof txt, "%s: max %d MHz%s", pname[p], osc_mhz(fm[p], 1000000),
+                 fm[p] > OSC_TOP_F ? " (test limit)" : "");
+        OscPassLine(p, txt);
+        start = (fm[p] * 9) / 10;
+        osc_pause(2000);
+    }
+    if (!osc_cancel)
+    {
+        fmax = fm[0];
+        for (int p = 1; p < 3; p++)
+            if (fm[p] < fmax)
+                fmax = fm[p];
+        fmax -= 2000000;
+        if (fmax > 290000000)
+            fmax = 290000000;
+        // 5th (or 7th) harmonic for the band limit: (h - 0.5) .. h x fmax. The harmonic is chosen
+        // against fmax here, not against OSC_TOP_F (else e.g. 1300 MHz with fmax 200 would use the 5th)
+        CFG_SetParam(CFG_PARAM_SI5351_MAX_FREQ, fmax);
+        for (int p = 0; p < 3 && !osc_cancel; p++)
+        {
+            f5m[p] = TestLoopOsci((fmax / 2) * (2 * h - 1), h * fmax);
+            osc_pause(2000);
+        }
+    }
     GEN_SetMeasurementFreq(0); // oscillator off
-    if (5 * fmax > f5)
-        fmax = f5 / 5;
-    //else f5=5*fmax;
+    if (osc_cancel)
+    {
+        hit_ex1();
+        return;
+    }
+    snprintf(txt, sizeof txt, "%luth harmonic: max %d / %d / %d MHz%s", (unsigned long)h, osc_mhz(f5m[0], 5000000), osc_mhz(f5m[1], 5000000),
+             osc_mhz(f5m[2], 5000000), f5m[0] > h * fmax ? " (test limit)" : "");
+    OscPassLine(3, txt);
+    f5 = f5m[0];
+    for (int p = 1; p < 3; p++)
+        if (f5m[p] < f5)
+            f5 = f5m[p]; // the minimum
+    if (h * fmax > f5)
+        fmax = f5 / h;
     for (k = 1; k < 6; k++)
     { // search for highest value in list, take the lower neighbor
         if (fmax < SI5351_MAX_FREQ[k])
@@ -1334,74 +1354,93 @@ void OsciTest(void)
             break;
         }
     }
-    f5 = 5 * fmax;
-    sprintf(str1, "FMAX(S15351) %d MHz, MAX_FREQ %d MHz", (int)(fmax / 1000000), (int)(f5 / 1000000));
-    FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 0, 140, str1);
-    Sleep(1000);
+    f5 = (h * fmax > MAX_BAND_FREQ) ? MAX_BAND_FREQ : h * fmax;
+
+    LCD_BeginFrame();
+    UI_Box(UI_M, UI_TOP + 152, UI_W - 2 * UI_M, 48, UI_TILE, UI_EDGE, 1);
+    UI_Text(FONT_FRAN, UI_M + 12, UI_TOP + 156, "Result", UI_SUB);
+    sprintf(txt, "Fmax %d MHz   Max %d MHz", (int)(fmax / 1000000), (int)(f5 / 1000000));
+    UI_Text(FONT_FRANBIG, UI_M + 12, UI_TOP + 170, txt, UI_TXT);
+    LCD_FillRect(LCD_MakePoint(0, UI_TOP + 204), LCD_MakePoint(UI_W - 1, UI_TOP + 219), UI_BG);
+    if (osc_changes())
+        UI_TextC(FONT_FRAN, 0, UI_TOP + 204, UI_W, 16, "Save changes the limits: restart, then HW and OSL calibration again", UI_WARN);
+    else
+        UI_TextC(FONT_FRAN, 0, UI_TOP + 204, UI_W, 16, "Same limits as now: Save changes nothing", UI_SUB);
+    s_oscBtn[1].flags &= ~UI_F_OFF;
+    UI_DrawButton(&s_oscBtn[1], 0);
+    LCD_EndFrame();
 
     for (;;)
     {
-        if (TEXTBOX_HitTest(&osci_ctx))
-        {
-            if (rqExit)
-            {
-                return;
-            }
-            Sleep(50);
-        }
         Sleep(0);
+        int i = UI_HitTest(s_oscBtn, 2);
+        if (i == 0)
+        {
+            hit_ex1();
+            return;
+        }
+        if (i == 1)
+        {
+            hit_save1();
+            return;
+        }
     }
 }
 
-static const TEXTBOX_t tb_menu2[] = {
-    (TEXTBOX_t){.x0 = COL1, .y0 = 20, .text = " OSL Calibration, use calibration kit !!! ", .font = FONT_FRANBIG, .width = 440, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = OSL_CalWnd, .cbparam = 1, .next = (void *)&tb_menu2[1]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 70, .text = " HW Calibration, only at first run !!!  ", .font = FONT_FRANBIG, .width = 440, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = OSL_CalErrCorr, .cbparam = 1, .next = (void *)&tb_menu2[2]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 120, .text = "|S21] Gain Calibration for VNA ", .font = FONT_FRANBIG, .width = 440, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = OSL_CalTXCorr, .cbparam = 1, .next = (void *)&tb_menu2[3]},
-    (TEXTBOX_t){.x0 = COL1, .y0 = 170, .text = " Oscillator Test (Fmax) ", .font = FONT_FRANBIG, .width = 440, .height = 34, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = OsciTest, .cbparam = 1, .next = (void *)&tb_menu2[4]},
-    (TEXTBOX_t){
-        .x0 = COL1,
-        .y0 = 210,
-        .text = " Main Menu ",
-        .font = FONT_FRANBIG,
-        .width = 200,
-        .height = 34,
-        .center = 1,
-        .border = 1,
-        .fgcolor = M_FGCOLOR,
-        .bgcolor = LCD_RED,
-        .cb = (void (*)(void))Exit,
-        .cbparam = 1,
-    },
-};
+//------------------------------------------------------------------------------
+// Calibration menu
+//------------------------------------------------------------------------------
+static const char *const cal_lbl[5] = {"OSL Calibration", "HW Calibration", "S21 Gain Calibration", "Oscillator Test", "Signal Level"};
+static const char *const cal_sub[5] = {"Use the calibration kit: Open, Short, Load", "Only at first run",
+                                       "For VNA transmission", "Find the Si5351 maximum frequency",
+                                       "Codec input level vs frequency"};
 
 static void MenuCalibration(void)
 {
-    while (TOUCH_IsPressed())
-        ;
-    rqExit1 = false;
-    LCD_FillAll(LCD_BLACK);
-    //Initialize textbox context
-    TEXTBOX_InitContext(&menu2_ctx);
-    //HW calibration menu
-    TEXTBOX_Append(&menu2_ctx, (TEXTBOX_t *)tb_menu2);
-    TEXTBOX_DrawContext(&menu2_ctx);
-    InitVoltage();
+    UI_Button_t b[6];
+    b[0] = UI_BarButton(0, "BACK", UI_NORMAL);
+    for (int i = 0; i < 5; i++)
+        b[1 + i] = (UI_Button_t){.x = UI_M, .y = UI_TOP + i * 44, .w = UI_W - 2 * UI_M, .h = 40,
+                                 .label = cal_lbl[i], .sub = cal_sub[i],
+                                 .flags = UI_F_CHEVRON | (i == 1 ? UI_F_SUBWARN : 0)};
+
+    WaitRelease();
     for (;;)
     {
-        Sleep(0); //for autosleep to work
-        if (TEXTBOX_HitTest(&menu2_ctx))
+        UI_Begin("Calibration");
+        UI_DrawButtons(b, 6);
+        BarBattery();
+        UI_End();
+
+        int i;
+        do
         {
-            Voltage();
-            Sleep(0);
-            LCD_FillAll(LCD_BLACK);
-            TEXTBOX_DrawContext(&menu2_ctx);
-            if (rqExitR)
-            {
-                rqExitR = false;
-                return;
-            }
-            Sleep(50);
+            VoltageBar();
+            Sleep(0); //for autosleep to work
+            i = UI_HitTest(b, 6);
+        } while (i < 0);
+
+        switch (i)
+        {
+        case 0:
+            return;
+        case 1:
+            OSL_CalWnd();
+            break;
+        case 2:
+            OSL_CalErrCorr();
+            break;
+        case 3:
+            OSL_CalTXCorr();
+            break;
+        case 4:
+            OsciTest();
+            break;
+        default:
+            SigLevel_Proc();
+            break;
         }
-        Sleep(0);
+        rqExitR = 0;
+        WaitRelease();
     }
 }

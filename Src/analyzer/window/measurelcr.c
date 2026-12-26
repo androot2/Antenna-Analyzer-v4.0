@@ -18,6 +18,7 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *******************************************************************************/
 
+#include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <math.h>
@@ -27,7 +28,7 @@
 #include "LCD.h"
 #include "font.h"
 #include "touch.h"
-#include "hit.h"
+#include "ui.h"
 #include "dsp.h"
 #include "gen.h"
 #include "stm32f746xx.h"
@@ -37,23 +38,20 @@
 #include "num_keypad.h"
 #include "screenshot.h"
 #include "smith.h"
+#include "main.h"
+#include "crash.h"
 #include "measurement.h"
 #include "panfreq.h"
 #include "bitmaps/bitmaps.h"
-#include "sdram_heap.h"
 
-#define BACK_COLOR LCD_RGB(10, 52, 74)
-#define SELECT_FREQ_COLOR LCD_RGB(255, 127, 39)
+// This screen is always dark, like the menus
+#define BACK_COLOR UI_BG
+#define SELECT_FREQ_COLOR UI_ACC
 
-extern void Sleep(uint32_t ms);
 //==============================================================================
 
-static uint8_t isMatch = 0;
 //static uint32_t meas_maxstep = 500000;
 
-void OSL_CorrectLC(int freqIdx, float *phdif);
-extern float GetLCCal(int freqIdx);
-static float MeasMagDif;
 
 extern int32_t OSL_IsLCCorrLoaded(void);
 
@@ -66,7 +64,9 @@ extern const char *LC_OSL_GetSelectedName(void);
 
 extern uint8_t lc_cal_status;
 
-uint8_t LC_Mode = 0; //0 :L, 1 :C
+uint8_t LC_Mode = 2; // 0 L, 1 C, 2 AUTO; MODE: AUTO -> L -> C
+static int s_kind;    // element shown: 0 L, 1 C (AUTO: found in the last scan)
+static int s_cfgOpen; // CONFIG panel (probe and calibration) open
 
 /*
 #define LC_STEP1    100000
@@ -89,226 +89,209 @@ uint8_t LC_Mode = 0; //0 :L, 1 :C
 #define LC_STEP 7
 static const uint32_t LC_MEASURE_FREQS[LC_STEP] = {LC_STEP1, LC_STEP2, LC_STEP3, LC_STEP4, LC_STEP5, LC_STEP6, LC_STEP7};
 
+
 //int GetLCMeasureFreq1(uint32_t targetIndex)
 int GetLCStepFreq(uint32_t targetIndex)
 {
     return LC_MEASURE_FREQS[targetIndex];
 }
 
-//This code from measurement.c
-//DrawMeasureLC(rx, findedIndex, MeasureFreq[findedIndex]);
+// Mode box with a coil or a capacitor symbol (left side)
+static void DrawSymbol(void)
+{
+    const int x = 4, y = 94, w = 92, h = 138, cx = x + w / 2;
+    const int top = y + 26, bot = y + 108;
+    UI_Box(x, y, w, h, UI_TILE, UI_EDGE, 1);
+    UI_TextC(FONT_FRAN, x, y + 4, w, 16, LC_Mode == 2 ? "AUTO" : "MODE", LC_Mode == 2 ? UI_ACC : UI_SUB);
+    if (s_kind == 0)
+    { // coil: 4 turns to the right
+        const int r = 9, n = 4, y0 = (top + bot) / 2 - n * r;
+        LCD_FillRect(LCD_MakePoint(cx - 1, top), LCD_MakePoint(cx, y0), UI_ACC);
+        LCD_FillRect(LCD_MakePoint(cx - 1, y0 + 2 * n * r), LCD_MakePoint(cx, bot), UI_ACC);
+        for (int k = 0; k < n; k++)
+        {
+            const int yc = y0 + r + 2 * r * k;
+            for (int a = -90; a < 90; a += 15)
+            {
+                const float a0 = a * 3.14159f / 180.f, a1 = (a + 15) * 3.14159f / 180.f;
+                for (int t = 0; t < 2; t++)
+                    LCD_Line(LCD_MakePoint(cx - 1 + t + (int)(r * cosf(a0)), yc + (int)(r * sinf(a0))),
+                             LCD_MakePoint(cx - 1 + t + (int)(r * cosf(a1)), yc + (int)(r * sinf(a1))), UI_ACC);
+            }
+        }
+    }
+    else
+    { // capacitor: two plates
+        const int cy = (top + bot) / 2;
+        LCD_FillRect(LCD_MakePoint(cx - 1, top), LCD_MakePoint(cx, cy - 6), UI_ACC);
+        LCD_FillRect(LCD_MakePoint(cx - 22, cy - 7), LCD_MakePoint(cx + 22, cy - 4), UI_ACC);
+        LCD_FillRect(LCD_MakePoint(cx - 22, cy + 4), LCD_MakePoint(cx + 22, cy + 7), UI_ACC);
+        LCD_FillRect(LCD_MakePoint(cx - 1, cy + 6), LCD_MakePoint(cx, bot), UI_ACC);
+    }
+    UI_TextC(FONT_FRANBIG, x, y + h - 28, w, 24, s_kind ? "C" : "L", UI_TXT);
+}
+
 static void DrawMeasureLC(DSP_RX rx, int findedIndex, uint32_t findedFreq, int isFinded, float qualityValue, int isFirstDraw)
 {
-#define PANEL_LEFT1 4
-#define PANEL_LEFT2 130
+#define LC_TXT_X 104
     char str[40] = "";
 
     float r = fabsf(crealf(rx));
     float im = cimagf(rx);
-    float rp __attribute__((unused));
-    float xp __attribute__((unused));
-    if (r > 0.05)
-        rp = r + im * (im / r);
-    else
-        rp = 10000.0;
-    if (im * im > 0.0025)
-        xp = im + r * (r / im);
-    else
-        im = 10000.0;
-    /*
-    if(parallel==1){
-        r=rp;
-        im=xp;
-    }
-    */
-
-    if (r > 0.05)
-        rp = r + im * (im / r);
-    else
-        rp = 10000.0;
-
-    if (im * im > 0.0025)
-        xp = im + r * (r / im);
-    else
+    if (im * im <= 0.0025)
         im = 10000.0;
 
-    //Clear Screen
-    //LCD_FillRect(LCD_MakePoint(1, 62),LCD_MakePoint(260, 151),BACK_COLOR);
-    LCD_FillRect(LCD_MakePoint(1, 89), LCD_MakePoint(270, 235), BACK_COLOR); //LCD_BLACK);
+    LCD_FillRect(LCD_MakePoint(0, 89), LCD_MakePoint(238, 235), BACK_COLOR);
+    DrawSymbol();
 
-    //Display Function
-    if (LC_Mode == 0)
-        FONT_Write(FONT_FRAN, SELECT_FREQ_COLOR, BACK_COLOR, PANEL_LEFT1, 100, "MODE : L-Inductance");
-    else
-        FONT_Write(FONT_FRAN, SELECT_FREQ_COLOR, BACK_COLOR, PANEL_LEFT1, 100, "MODE : C-Capacitance");
-
-    //Display Frequency
-    sprintf(str, "Frequency: %.1f MHz", GetLCStepFreq(CFG_GetParam(CFG_PARAM_LC_INDEX)) / (float)1000000);
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT2, 100, str);
-
-    MeasMagDif = DSP_MeasuredDiffdB();
-    sprintf(str, "Magnitude diff %.2f dB ", MeasMagDif);
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT1, 120, str);
-
-    sprintf(str, "im: %.4f", im);
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT1, 140, str);
-
-    sprintf(str, "Test Freq: %lu Hz", findedFreq);
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT2, 140, str);
-    //findedIndex, uint32_t findedFreq
-
-    sprintf(str, "V-MiliVolt: %.5f", DSP_MeasuredMagVmv());
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT1, 160, str);
-
-    sprintf(str, "I-MiliVolt: %.5f", DSP_MeasuredMagImv());
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT2, 160, str);
+    sprintf(str, "Range %.1f - %.1f MHz", GetLCStepFreq(CFG_GetParam(CFG_PARAM_LC_INDEX)) / 1e6f,
+            GetLCStepFreq(CFG_GetParam(CFG_PARAM_LC_INDEX) + 1) / 1e6f); // the test frequency is chosen inside
+    FONT_Write(FONT_FRAN, UI_SUB, BACK_COLOR, LC_TXT_X, 98, str);
+    sprintf(str, "Test F  %.2f MHz", findedFreq / 1e6f);
+    FONT_Write(FONT_FRAN, UI_TXT, BACK_COLOR, LC_TXT_X, 124, str);
 
     if (r >= 5000.0f)
-        sprintf(str, "Rs > 5k ");
+        sprintf(str, "Rs  > 5k");
     else if (r >= 999.5f)
-        sprintf(str, "Rs:%.1f k ", r / 1000.0f);
+        sprintf(str, "Rs  %.1f k", r / 1000.0f);
     else if (r >= 99.5f)
-        sprintf(str, "Rs: %.1f ", r);
+        sprintf(str, "Rs  %.1f", r);
     else
-        sprintf(str, "Rs: %.2f ", r);
-
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT1, 180, str);
+        sprintf(str, "Rs  %.2f", r);
+    FONT_Write(FONT_FRAN, UI_TXT, BACK_COLOR, LC_TXT_X, 150, str);
 
     if (fabsf(im) > 999.5f)
-        sprintf(str, "Xs:%.1f k", im / 1000.0f);
+        sprintf(str, "Xs  %.1f k", im / 1000.0f);
     else if (fabsf(im) >= 199.5f)
-        sprintf(str, "Xs: %.1f", im);
+        sprintf(str, "Xs  %.1f", im);
     else
-        sprintf(str, "Xs: %.2f", im);
+        sprintf(str, "Xs  %.2f", im);
+    FONT_Write(FONT_FRAN, UI_TXT, BACK_COLOR, LC_TXT_X, 176, str);
 
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, PANEL_LEFT2, 180, str);
-
-    //    FONT_ClearHalfLine(FONT_FRANBIG, BACK_COLOR, 62);
+    if (isFinded)
+        sprintf(str, "E  %.1f %%", qualityValue > 999.f ? 999.f : qualityValue); // spread of the values in the scan
+    else
+        sprintf(str, "E  n/a");
+    FONT_Write(FONT_FRAN, qualityValue > 40 ? UI_WARN : UI_TXT, BACK_COLOR, LC_TXT_X, 202, str);
 
     float Luh = 1e6 * fabsf(im) / (2.0 * 3.1415926 * GEN_GetLastFreq());
     float Cpf = 1e12 / (2.0 * 3.1415926 * GEN_GetLastFreq() * fabs(im));
 
-    sprintf(str, "L: %.4f", Luh);
-    FONT_Write(FONT_FRAN, LC_Mode == 0 ? SELECT_FREQ_COLOR : TextColor, BACK_COLOR, PANEL_LEFT1, 200, str);
-
-    sprintf(str, "C: %.2f", Cpf);
-    FONT_Write(FONT_FRAN, LC_Mode == 1 ? SELECT_FREQ_COLOR : TextColor, BACK_COLOR, PANEL_LEFT2, 200, str);
-
-    if (isFinded)
-    {
-        if (qualityValue > 990)
-        {
-            sprintf(str, "E:%3.3f", 999.999);
-        }
-        else
-        {
-            sprintf(str, "E:%3.3f", qualityValue);
-        }
-    }
-    else
-    {
-        sprintf(str, "E: n/a");
-    }
-    LCD_FillRect(LCD_MakePoint(PANEL_LEFT2 + 119, 189), LCD_MakePoint(PANEL_LEFT2 + 245, 225), BACK_COLOR);
-    //LCD_FillRect(LCD_MakePoint(1, 89),LCD_MakePoint(270, 235), BACK_COLOR); //LCD_BLACK);
-
-    FONT_Write(FONT_FRANBIG, LCD_WHITE, BACK_COLOR, PANEL_LEFT2 + 120, 190, str);
-
     uint8_t isOutofRange = 0;
-    if (LC_Mode == 0) //L
+    if (s_kind == 0) //L
     {
         if (Luh < 0 || im < 1.0)
         {
             Luh = 0;
             isOutofRange = 1;
         }
-
-        if (qualityValue > 40)
-        {
-            sprintf(str, "[E] %.3f uH", Luh);
-        }
-        else
-        {
-            sprintf(str, "%.3f uH", Luh);
-        }
-
+        sprintf(str, qualityValue > 40 ? "[E] %.3f uH" : "%.3f uH", Luh);
         if (im > 5000.0f)
-        {
             isOutofRange = 1;
-        }
     }
     else //C
     {
         if (Cpf < 0)
-        {
             Cpf = 0;
-        }
-
         if (qualityValue > 40)
-        {
             sprintf(str, "[E] %.2f pF", Cpf);
-        }
         else
-        {
             sprintf(str, "%.1f pF", Cpf); //DH1AKF  3 digits make no sense
-        }
-
         if (im > -1.0 || im < -5000.0f)
-        {
             isOutofRange = 1;
-        }
     }
 
     //BY KD8CEC
     //DISPLAY Result of Measure
-    LCD_FillRect(LCD_MakePoint(4, 40), LCD_MakePoint(479, 88), BACK_COLOR);
-
+    UI_Box(0, 38, 480, 52, UI_BAR, UI_EDGE, 1);
     if (isOutofRange == 1 || (!isFinded) || (qualityValue > 100))
-    {
-        FONT_Write(FONT_FRANBIG, LCD_RED, BACK_COLOR, 4, 40, "-- Out of Range --");
-    }
+        UI_TextC(FONT_FRANBIG, 0, 38, 480, 52, "Out of range", UI_WARN);
     else
-    {
-        FONT_Write_RightAlign(FONT_BDIGITS, (qualityValue > 40) ? LCD_RED : LCD_WHITE, BACK_COLOR, 4, 40, 479, str);
-    }
-
-    LCD_HLine(LCD_MakePoint(0, 35), 479, LCD_BLACK);
-    LCD_VLine(LCD_MakePoint(0, 35), 55, LCD_BLACK);
-    LCD_HLine(LCD_MakePoint(0, 90), 479, LCD_WHITE);
-    LCD_VLine(LCD_MakePoint(479, 35), 55, LCD_WHITE);
+        FONT_Write_RightAlign(FONT_BDIGITS, (qualityValue > 40) ? UI_WARN : UI_TXT, UI_BAR, 4, 40, 470, str);
 }
 
-//Display Calibration Information
+//BOTTOM: four buttons of one width
+#define MENU_EXIT 0
+#define MENU_LC 1
+#define MENU_SNAP 2
+#define MENU_CONFIG 3
+//CONFIG panel (right side, only while it is open)
+#define MENU_PDOWN 4 //Probe Select Down
+#define MENU_PUP 5   //Probe Select Up
+#define MENU_SHORT 6
+#define MENU_LOAD 7
+#define MENU_OPEN 8
+#define MENU_APPLY 9
+//FREQ SELECT MENU
+#define MENU_FREQ1 10
+#define MENU_FREQ2 11
+#define MENU_FREQ3 12
+#define MENU_FREQ4 13
+#define MENU_FREQ5 14
+#define MENU_FREQ6 15
+
+#define lcMenus_Length 16
+
+const int lcMenus[lcMenus_Length][4] = {
+    {0, 237, 119, 271},   //Exit
+    {120, 237, 239, 271}, //Mode
+    {240, 237, 359, 271}, //Screen Shot
+    {360, 237, 479, 271}, //Config
+
+    {246, 96, 290, 130},   //Prior Probe
+    {430, 96, 474, 130},   //Next Probe
+    {246, 136, 357, 170},  //Short
+    {363, 136, 474, 170},  //Load
+    {246, 176, 357, 210},  //Open
+    {363, 176, 474, 210},  //Apply & Save
+
+    {0, 0, 79, 37},    //FREQ1      (six buttons of one size)
+    {80, 0, 159, 37},  //FREQ2
+    {160, 0, 239, 37}, //FREQ3
+    {240, 0, 319, 37}, //FREQ4
+    {320, 0, 399, 37}, //FREQ5
+    {400, 0, 479, 37}, //FREQ6
+};
+
+//Display Calibration Information (right side), or the CONFIG panel when it is open
 static void DisplayCalInfo()
 {
-#define CALINFO_LEFT 271
+#define CALINFO_LEFT 248
     char str[40] = "";
 
-    //Clear Screen
-    LCD_FillRect(LCD_MakePoint(270, 89), LCD_MakePoint(378, 235), BACK_COLOR);
-
-    if (OSL_IsErrCorrLoaded())
+    LCD_FillRect(LCD_MakePoint(240, 89), LCD_MakePoint(479, 235), BACK_COLOR);
+    if (!s_cfgOpen)
     {
-        FONT_Write(FONT_FRAN, Color1, BACK_COLOR, CALINFO_LEFT, 100, "HW cal: OK"); // WK
+        FONT_Write(FONT_FRAN, OSL_IsErrCorrLoaded() ? UI_GOOD : UI_WARN, BACK_COLOR, CALINFO_LEFT, 98,
+                   OSL_IsErrCorrLoaded() ? "HW cal: OK" : "HW cal: NO");
+        sprintf(str, "Probe: %s", LC_OSL_GetSelectedName());
+        FONT_Write(FONT_FRAN, SELECT_FREQ_COLOR, BACK_COLOR, CALINFO_LEFT, 124, str);
+        FONT_Write(FONT_FRAN, OSL_IsLCCorrLoaded() ? UI_GOOD : UI_WARN, BACK_COLOR, CALINFO_LEFT, 150,
+                   OSL_IsLCCorrLoaded() ? "Probe cal: OK" : "Probe cal: NO");
+        FONT_Write(FONT_FRAN, UI_SUB, BACK_COLOR, CALINFO_LEFT, 202, "CONFIG: probe, calibration");
+        return;
     }
-    else
+    UI_Box(240, 90, 240, 145, UI_BAR, UI_ACC, 1);
+    UI_AreaButton(lcMenus[MENU_PDOWN], "-", UI_NORMAL);
+    UI_AreaButton(lcMenus[MENU_PUP], "+", UI_NORMAL);
+    sprintf(str, "Probe %s", LC_OSL_GetSelectedName());
+    UI_TextC(FONT_FRANBIG, lcMenus[MENU_PDOWN][2], lcMenus[MENU_PDOWN][1], lcMenus[MENU_PUP][0] - lcMenus[MENU_PDOWN][2],
+             lcMenus[MENU_PDOWN][3] - lcMenus[MENU_PDOWN][1], str, UI_TXT);
+    static const char *const cal[4] = {"SHORT", "LOAD", "OPEN", "APPLY"};
+    const int allDone = (lc_cal_status != 0x80) && ((lc_cal_status & 0x07) == 0x07);
+    for (int i = 0; i < 4; i++)
     {
-        FONT_Write(FONT_FRAN, LCD_RED, BACK_COLOR, CALINFO_LEFT, 100, "HW cal: NO"); // WK
+        int style = UI_NORMAL;
+        if (i < 3 && lc_cal_status != 0x80 && (lc_cal_status & (1 << i)))
+            style = UI_SELECTED; // measured, not saved yet
+        else if (i == 3 && allDone)
+            style = UI_PRIMARY;
+        UI_AreaButton(lcMenus[MENU_SHORT + i], cal[i], style);
     }
-
-    //Display Name
-    sprintf(str, "LC-Probe: %s", LC_OSL_GetSelectedName());
-    FONT_Write(FONT_FRAN, SELECT_FREQ_COLOR, BACK_COLOR, CALINFO_LEFT, 120, str);
-
-    //LC_OSL_GetSelectedName(), lc_cal_status
-    if (OSL_IsLCCorrLoaded())
-    {
-        FONT_Print(FONT_FRAN, Color1, BACK_COLOR, CALINFO_LEFT, 140, "Probe cal: OK");
-    }
-    else
-    {
-        FONT_Print(FONT_FRAN, LCD_RED, BACK_COLOR, CALINFO_LEFT, 140, "Probe cal: NO");
-    }
+    const char *st = OSL_IsLCCorrLoaded() ? "Probe calibration OK" : "No probe calibration";
+    if (lc_cal_status != 0x80 && (lc_cal_status & 0x07))
+        st = allDone ? "Tap APPLY to save" : "Short, load, open, then APPLY";
+    UI_TextC(FONT_FRAN, 240, 214, 240, 16, st, allDone ? UI_ACC : UI_SUB);
 }
 
 //static uint32_t fx = 14000000ul; //Scan range start frequency, in Hz
@@ -324,120 +307,26 @@ static void MEASUREMENT_Screenshot(void)
         return;
 
     SCREENSHOT_DeleteOldest();
+    LCD_FillRect(LCD_MakePoint(0, 236), LCD_MakePoint(479, 271), BackGrColor); // date and file name instead of the buttons
     Date_Time_Stamp();
     if (CFG_GetParam(CFG_PARAM_SCREENSHOT_FORMAT))
         SCREENSHOT_SavePNG(fname);
     else
         SCREENSHOT_Save(fname);
+    LCD_FillRect(LCD_MakePoint(0, 236), LCD_MakePoint(479, 271), BACK_COLOR);
 }
-
-//Draw ImageButton
-//BOTTOM
-#define MENU_EXIT 0
-#define MENU_LC 1
-#define MENU_SNAP 2
-#define MENU_PDOWN 3 //Probe Select Down
-#define MENU_PUP 4   //Probe Select Up
-
-//RIGHT
-#define MENU_SHORT 5
-#define MENU_LOAD 6
-#define MENU_OPEN 7
-#define MENU_APPLY 8
-//#define MENU_SCREEN 9
-
-//FREQ SELECT MENU
-#define MENU_FREQ1 9
-#define MENU_FREQ2 10
-#define MENU_FREQ3 11
-#define MENU_FREQ4 12
-#define MENU_FREQ5 13
-#define MENU_FREQ6 14
-
-#define lcMenus_Length 15
-
-const int lcMenus[lcMenus_Length][4] = {
-#define RIGHT_MENU_TOP 90
-
-    //BOTTOM MENU
-    {0, 237, 0 + 80, 280},      //Exit
-    {80, 237, 80 + 100, 280},   //L / C
-    {180, 237, 180 + 100, 280}, //Screen Shot
-    {280, 237, 280 + 100, 280}, //Prior Probe
-    {380, 237, 380 + 100, 280}, //Next Probe
-
-    //RIGHT MENU
-    {380, 0 + RIGHT_MENU_TOP, 479, 0 + 35 + RIGHT_MENU_TOP},     //Set Short
-    {380, 37 + RIGHT_MENU_TOP, 479, 35 + 35 + RIGHT_MENU_TOP},   //Set Load
-    {380, 75 + RIGHT_MENU_TOP, 479, 70 + 35 + RIGHT_MENU_TOP},   //Set Open
-    {380, 111 + RIGHT_MENU_TOP, 479, 105 + 35 + RIGHT_MENU_TOP}, //Apply & Save
-
-    //FREQ MENU
-    {0, 0, 82, 37},    //FREQ1
-    {82, 0, 164, 37},  //FREQ2
-    {164, 0, 244, 37}, //FREQ3
-    {244, 0, 316, 37}, //FREQ4
-    {316, 0, 398, 37}, //FREQ5
-    {398, 0, 479, 37}, //FREQ6
-
-    /*  //right align
-{312, 244, 395, 273}, //FREQ
-{397, 244, 480, 273}, //CAPTURE
-*/
-    //{2, 244, 100, 260}, //ZOOM IN
-};
 
 static void lcMenuDraw(void)
 {
-    uint32_t LCSaveColor = TextColor;
-
-    //Bottom Menu
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_EXIT][BUTTON_LEFT], lcMenus[MENU_EXIT][BUTTON_TOP]), imgbtn_home2, imgbtn_home2_size);
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_LC][BUTTON_LEFT], lcMenus[MENU_LC][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_SNAP][BUTTON_LEFT], lcMenus[MENU_SNAP][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_PDOWN][BUTTON_LEFT], lcMenus[MENU_PDOWN][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_PUP][BUTTON_LEFT], lcMenus[MENU_PUP][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-
-    //Draw Text on Empty Button
-    FONT_Write(FONT_FRAN, TextColor, 0, lcMenus[MENU_LC][BUTTON_LEFT] + 10, lcMenus[MENU_LC][BUTTON_TOP] + 10, "Mode L/C");
-    FONT_Write(FONT_FRAN, TextColor, 0, lcMenus[MENU_SNAP][BUTTON_LEFT] + 10, lcMenus[MENU_SNAP][BUTTON_TOP] + 10, "Screen Snapshot");
-    FONT_Write(FONT_FRAN, TextColor, 0, lcMenus[MENU_PDOWN][BUTTON_LEFT] + 10, lcMenus[MENU_PDOWN][BUTTON_TOP] + 10, "Probe Prior");
-    FONT_Write(FONT_FRAN, TextColor, 0, lcMenus[MENU_PUP][BUTTON_LEFT] + 10, lcMenus[MENU_PUP][BUTTON_TOP] + 10, "Probe Next");
-
-    //Right Menu
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_SHORT][BUTTON_LEFT], lcMenus[MENU_SHORT][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_LOAD][BUTTON_LEFT], lcMenus[MENU_LOAD][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_OPEN][BUTTON_LEFT], lcMenus[MENU_OPEN][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    LCD_DrawBitmap(LCD_MakePoint(lcMenus[MENU_APPLY][BUTTON_LEFT], lcMenus[MENU_APPLY][BUTTON_TOP]), imgbtn_empty2, imgbtn_empty2_size);
-    //LCD_DrawBitmap(LCD_MakePoint(lcMenus[5][BUTTON_LEFT], lcMenus[5][BUTTON_TOP]), imgbtn_capture, imgbtn_capture_size);
-
-#define SAVED_COLOR LCD_BLUE
-#define WORK_COLOR LCD_YELLOW
-#define WORKED_COLOR LCD_RED
-
-    if (lc_cal_status == 0x80) //Loaded Calibration
-    {
-        LCSaveColor = SAVED_COLOR;
-    }
-
-    FONT_Write(FONT_FRAN, (lc_cal_status & 0x01 ? LCD_RED : lc_cal_status == 0x80 ? SAVED_COLOR : WORK_COLOR), 0, lcMenus[MENU_SHORT][BUTTON_LEFT] + 10, lcMenus[MENU_SHORT][BUTTON_TOP] + 10, "SET SHORT");
-    FONT_Write(FONT_FRAN, (lc_cal_status & 0x02 ? LCD_RED : lc_cal_status == 0x80 ? SAVED_COLOR : WORK_COLOR), 0, lcMenus[MENU_LOAD][BUTTON_LEFT] + 10, lcMenus[MENU_LOAD][BUTTON_TOP] + 10, "SET LOAD");
-    FONT_Write(FONT_FRAN, (lc_cal_status & 0x04 ? LCD_RED : lc_cal_status == 0x80 ? SAVED_COLOR : WORK_COLOR), 0, lcMenus[MENU_OPEN][BUTTON_LEFT] + 10, lcMenus[MENU_OPEN][BUTTON_TOP] + 10, "SET OPEN");
-    FONT_Write(FONT_FRAN, LCSaveColor, 0, lcMenus[MENU_APPLY][BUTTON_LEFT] + 10, lcMenus[MENU_APPLY][BUTTON_TOP] + 10, "Apply & Save");
-
-    //FREQUENCY MENU
-    //{100000, 500000, 1000000, 5000000, 10000000, 50000000, 100000000, 200000000};
-    FONT_Write(FONT_FRANBIG, CFG_GetParam(CFG_PARAM_LC_INDEX) == 0 ? SELECT_FREQ_COLOR : Color1, BACK_COLOR, 5, 2, "0.1M");
-    FONT_Write(FONT_FRANBIG, CFG_GetParam(CFG_PARAM_LC_INDEX) == 1 ? SELECT_FREQ_COLOR : Color1, BACK_COLOR, 87, 2, "5M");
-    FONT_Write(FONT_FRANBIG, CFG_GetParam(CFG_PARAM_LC_INDEX) == 2 ? SELECT_FREQ_COLOR : Color1, BACK_COLOR, 169, 2, "10M");
-    FONT_Write(FONT_FRANBIG, CFG_GetParam(CFG_PARAM_LC_INDEX) == 3 ? SELECT_FREQ_COLOR : Color1, BACK_COLOR, 249, 2, "15M");
-    FONT_Write(FONT_FRANBIG, CFG_GetParam(CFG_PARAM_LC_INDEX) == 4 ? SELECT_FREQ_COLOR : Color1, BACK_COLOR, 320, 2, "20M");
-    FONT_Write(FONT_FRANBIG, CFG_GetParam(CFG_PARAM_LC_INDEX) == 5 ? SELECT_FREQ_COLOR : Color1, BACK_COLOR, 402, 2, "25M");
+    static const char *const txt[4] = {"EXIT", "MODE", "SNAP", "CONFIG"};
+    static const char *const ftxt[6] = {"0.1M", "5M", "10M", "15M", "20M", "25M"};
+    for (int i = 0; i < 4; i++)
+        UI_AreaButton(lcMenus[i], txt[i], (i == MENU_CONFIG && s_cfgOpen) ? UI_SELECTED : UI_NORMAL);
+    for (int i = 0; i < 6; i++)
+        UI_AreaButton(lcMenus[MENU_FREQ1 + i], ftxt[i], (int)CFG_GetParam(CFG_PARAM_LC_INDEX) == i ? UI_PRIMARY : UI_NORMAL);
 }
 
 extern void DSP_MeasureLC(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements);
-extern int32_t OSL_ChangeCurrentOSL(int oslIndex);
-extern void TRACK_Beep(int duration);
 extern int32_t LC_OSL_GetSelected(void);
 
 uint32_t MeasureStartFreq = 0;
@@ -445,6 +334,15 @@ uint32_t MeasureEndFreq = 0;
 
 float *MeasureIM; //Max 10Mhz per 1 Step
 uint32_t *MeasureFreq;
+
+static void ShowWait(const char *what)
+{
+    char str[40];
+    sprintf(str, "Please wait, measuring %s", what);
+    UI_Box(0, 38, 480, 52, UI_BAR, UI_ACC, 1);
+    UI_TextC(FONT_FRANBIG, 0, 38, 480, 52, str, UI_ACC);
+    LCD_Present();
+}
 
 #define MEASURE_INTERVAL 5 // * 100 ms
 void Measure_LCR_Proc(void)
@@ -462,11 +360,11 @@ void Measure_LCR_Proc(void)
     int NowMesaureIndex = 0;
     uint32_t NowMeasureFreq = MeasureStartFreq;
 
-    MeasureIM = (float *)SDRH_malloc(sizeof(float) * 55); //Max 10Mhz per 1 Step
-    MeasureFreq = (uint32_t *)SDRH_malloc(sizeof(uint32_t) * 55);
+    MeasureIM = (float *)malloc(sizeof(float) * 55); //Max 10Mhz per 1 Step
+    MeasureFreq = (uint32_t *)malloc(sizeof(uint32_t) * 55);
 
     //Check Range
-    if (CFG_GetParam(CFG_PARAM_LC_INDEX) > 6)
+    if (CFG_GetParam(CFG_PARAM_LC_INDEX) < 0 || CFG_GetParam(CFG_PARAM_LC_INDEX) > 6)
     {
         CFG_SetParam(CFG_PARAM_LC_INDEX, 5); //Default Value
         MeasureStartFreq = GetLCStepFreq(CFG_GetParam(CFG_PARAM_LC_INDEX));
@@ -481,10 +379,13 @@ void Measure_LCR_Proc(void)
         CFG_Flush();
     }
 
-    LC_OSL_LoadFromFile();
+    if (LC_OSL_LoadFromFile() == 1)
+        WARNING("No L/C calibration", "The L/C meter has its own calibration\n"
+                                      "(not the OSL one). Connect the L/C probe,\n"
+                                      "tap CONFIG, then SHORT, LOAD, OPEN, APPLY.");
     OSL_CorrectZ(BAND_FMIN, 0 + 0 * I); //To force lazy loading OSL file if it has not been loaded yet
 
-    isMatch = 0;
+    s_kind = LC_Mode == 1 ? 1 : 0;
     SetColours();
     BSP_LCD_SelectLayer(0);
     LCD_FillAll(BACK_COLOR);
@@ -498,18 +399,7 @@ void Measure_LCR_Proc(void)
 
     //Load saved middle frequency value from BKUP registers 2, 3
     //to MeasurementFreq
-    while (TOUCH_IsPressed())
-        ;
-
-    LCD_FillRect(LCD_MakePoint(0, 0), LCD_MakePoint(479, 271), BACK_COLOR); // Graph rectangle
-    FONT_Write(FONT_FRANBIG, TextColor, BACK_COLOR, 120, 60, "L/C Measure Mode");
-    Sleep(1000);
-
-    LCD_FillRect(LCD_MakePoint(120, 60), LCD_MakePoint(479, 140), BACK_COLOR); // Graph rectangle
-
-    FONT_Write(FONT_FRANBIG, CurvColor, BACK_COLOR, 6, 236, " Exit");
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, 92, 250, "Set frequency");
-    FONT_Write(FONT_FRAN, TextColor, BACK_COLOR, 182, 250, "Save snapshot ");
+    TOUCH_WaitRelease();
 
     lcMenuDraw(); //Draw Menu
     DisplayCalInfo();
@@ -522,15 +412,16 @@ void Measure_LCR_Proc(void)
     {
         if (TOUCH_Poll(&pt))
         {
-            int touchIndex = GetTouchIndex(pt, lcMenus, lcMenus_Length);
+            int touchIndex = UI_AreaTouch(pt, lcMenus, lcMenus_Length);
             int fChanged = 0;
+            if (!s_cfgOpen && touchIndex >= MENU_PDOWN && touchIndex <= MENU_APPLY)
+                touchIndex = -1; // the CONFIG panel is closed
 
             //Play Beep
             if (touchIndex != -1)
             {
                 TRACK_Beep(1);
-                while (TOUCH_IsPressed())
-                    ;
+                TOUCH_WaitRelease();
             }
 
             if (touchIndex == MENU_EXIT) //EXIT
@@ -538,8 +429,15 @@ void Measure_LCR_Proc(void)
                 break;
             }
             else if (touchIndex == MENU_LC)
+            { // AUTO -> L -> C
+                LC_Mode = LC_Mode == 2 ? 0 : LC_Mode == 0 ? 1 : 2;
+                if (LC_Mode != 2)
+                    s_kind = LC_Mode;
+                DrawSymbol();
+            }
+            else if (touchIndex == MENU_CONFIG)
             {
-                LC_Mode = LC_Mode == 0 ? 1 : 0;
+                s_cfgOpen = !s_cfgOpen;
             }
             else if (touchIndex == MENU_SNAP)
             {
@@ -570,24 +468,18 @@ void Measure_LCR_Proc(void)
             }
             else if (touchIndex == MENU_SHORT)
             {
-                LCD_FillRect(LCD_MakePoint(4, 40), LCD_MakePoint(479, 88), BACK_COLOR);
-                FONT_Write(FONT_FRANBIG, LCD_RED, BACK_COLOR, 4, 40, "Please wait. Read Short");
+                ShowWait("short");
                 LC_OSL_ScanShort();
-                LCD_FillRect(LCD_MakePoint(4, 40), LCD_MakePoint(479, 88), BACK_COLOR);
             }
             else if (touchIndex == MENU_LOAD)
             {
-                LCD_FillRect(LCD_MakePoint(4, 40), LCD_MakePoint(479, 88), BACK_COLOR);
-                FONT_Write(FONT_FRANBIG, LCD_RED, BACK_COLOR, 4, 40, "Please wait. Read Load");
+                ShowWait("load");
                 LC_OSL_ScanLoad();
-                LCD_FillRect(LCD_MakePoint(4, 40), LCD_MakePoint(479, 88), BACK_COLOR);
             }
             else if (touchIndex == MENU_OPEN)
             {
-                LCD_FillRect(LCD_MakePoint(4, 40), LCD_MakePoint(479, 88), BACK_COLOR);
-                FONT_Write(FONT_FRANBIG, LCD_RED, BACK_COLOR, 4, 40, "Please wait. Read Open");
+                ShowWait("open");
                 LC_OSL_ScanOpen();
-                LCD_FillRect(LCD_MakePoint(4, 40), LCD_MakePoint(479, 88), BACK_COLOR);
             }
             else if (touchIndex == MENU_APPLY)
             {
@@ -698,7 +590,21 @@ void Measure_LCR_Proc(void)
             //int validEndIndex = 0;
 
 #define VALID_FIELD_MIN_NUMBER 10 //for noise
-            if (LC_Mode == 0)
+            int mode = LC_Mode;
+            if (mode == 2)
+            { // AUTO: the sign of most valid reactances in the range
+                int nl = 0, nc = 0;
+                for (i = 0; i < NowMesaureIndex; i++)
+                {
+                    if (MeasureIM[i] > 1.0f && MeasureIM[i] <= 5000.0f)
+                        nl++;
+                    else if (MeasureIM[i] < -1.0f)
+                        nc++;
+                }
+                mode = nc > nl ? 1 : 0;
+            }
+            s_kind = mode;
+            if (mode == 0)
             {
                 //Case L
                 //Found valid value and Index
@@ -716,7 +622,7 @@ void Measure_LCR_Proc(void)
 
                             for (int j = i + 1; j <= validStartIndex; j++)
                             {
-                                qualityValue += powf((1e6 * fabsf(im) / (2.0 * 3.1415926 * MeasureFreq[j])) - qualityAVG, 2);
+                                qualityValue += powf((1e6 * fabsf(MeasureIM[j]) / (2.0 * 3.1415926 * MeasureFreq[j])) - qualityAVG, 2); // was im of the point that ended the run
                             }
 
                             qualityValue = sqrtf(qualityValue / (validCount - 1));
@@ -767,7 +673,7 @@ void Measure_LCR_Proc(void)
 
                             for (int j = validStartIndex; j < i; j++)
                             {
-                                qualityValue += powf((1e12 / (2.0 * 3.1415926 * MeasureFreq[j] * fabs(im))) - qualityAVG, 2);
+                                qualityValue += powf((1e12 / (2.0 * 3.1415926 * MeasureFreq[j] * fabs(MeasureIM[j]))) - qualityAVG, 2);
                             }
                             qualityValue = sqrtf(qualityValue / (validCount - 1));
                             qualityValue = qualityValue / qualityAVG * 100;
@@ -817,8 +723,8 @@ void Measure_LCR_Proc(void)
     } //end of for
 
     //Release Memory
-    SDRH_free(MeasureIM);
-    SDRH_free(MeasureFreq);
+    free(MeasureIM);
+    free(MeasureFreq);
 
     //Sleep(100);
     GEN_SetMeasurementFreq(0);

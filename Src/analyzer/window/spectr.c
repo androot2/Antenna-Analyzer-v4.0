@@ -15,6 +15,7 @@
 #include <complex.h>
 #include <string.h>
 
+#include "stm32f7xx_hal.h"
 #include "LCD.h"
 #include "touch.h"
 #include "font.h"
@@ -26,26 +27,62 @@
 #include "oslfile.h"
 #include "stm32746g_discovery_lcd.h"
 #include "screenshot.h"
+#include "main.h"
 #include "panvswr2.h"
 #include "panfreq.h"
-#include "textbox.h"
+#include "ui.h"
 #include "spectr.h"
-#include "fftwnd.h"
-#include "sdram_heap.h"
 
-extern int16_t audioBuf[(NSAMPLES + NDUMMY) * 2];
 extern void GEN_SetLOFreq(uint32_t frqu1);
 extern unsigned long GetUpper(int i);
 extern unsigned long GetLower(int i);
-//extern float rfft_mags[NSAMPLES/2]; //not extern, just static in fftwnd.c
-float *rfft_mags;
 
-extern float rfft_input[NSAMPLES];
-extern float rfft_output[NSAMPLES];
-extern const float complex *prfft;
-extern float windowfunc[NSAMPLES];
+// Own FFT of the receiver audio: 512 points at 48 kHz, 93.75 Hz per bin.
+// The measurement (dsp.c) now uses a short IQ block of NSAMPLES (96) samples,
+// too short for this search, so the signal search samples its own block.
+#define SP_N 512
+static int16_t __attribute__((section(".user_sdram"), aligned(4))) sp_audio[(SP_N + NDUMMY) * 2];
+static float __attribute__((section(".user_sdram"), aligned(4))) sp_in[SP_N];
+static float __attribute__((section(".user_sdram"), aligned(4))) sp_out[SP_N];
+static float __attribute__((section(".user_sdram"), aligned(4))) sp_win[SP_N];
+static float __attribute__((section(".user_sdram"), aligned(4))) rfft_mags[SP_N / 2];
+static arm_rfft_fast_instance_f32 sp_fft;
+static int sp_ready;
+
+static void SP_Init(void)
+{
+    if (sp_ready)
+        return;
+    for (int i = 0; i < SP_N; i++) // Blackman window
+        sp_win[i] = 0.42f - 0.5f * cosf(2.f * PI * i / (SP_N - 1)) + 0.08f * cosf(4.f * PI * i / (SP_N - 1));
+    arm_rfft_fast_init_f32(&sp_fft, SP_N);
+    sp_ready = 1;
+}
+
+// Sample one block and compute rfft_mags[] (bins 0 .. SP_N/2 - 1)
+static void SP_SampleFFT(int ch)
+{
+    SP_Init();
+    DSP_SampleBuf(sp_audio, SP_N + NDUMMY);
+    const int16_t *pBuf = &sp_audio[NDUMMY * 2 + (ch != 0)];
+    for (int i = 0; i < SP_N; i++)
+    {
+        sp_in[i] = (float)*pBuf * sp_win[i];
+        pBuf += 2;
+    }
+    arm_rfft_fast_f32(&sp_fft, sp_in, sp_out, 0);
+    rfft_mags[0] = fabsf(sp_out[0]) / (SP_N / 2); // sp_out[1] is the Nyquist bin
+    for (int i = 1; i < SP_N / 2; i++)
+        rfft_mags[i] = sqrtf(sp_out[2 * i] * sp_out[2 * i] + sp_out[2 * i + 1] * sp_out[2 * i + 1]) / (SP_N / 2);
+}
 
 int SpectrumExec(int graph);
+
+// Buttons of tb_Scan[]: shown as active (accent frame) or normal
+static void MarkButton(int idx, int active);
+static void Spectrum_Show(void);
+#define SCAN_NBTN 8
+static const UI_Button_t tb_Scan[SCAN_NBTN];
 
 #define Fieldw1 70
 #define FieldH 36
@@ -66,71 +103,6 @@ static unsigned long actFreq;
 static float SumVal;
 float value1, value2, value3;
 
-static void Calc_Power_fft_audiobuf() __attribute__((unused));
-
-static void Calc_fft_audiobuf(int ch)
-{
-    //Only one channel
-    int i;
-    arm_rfft_fast_instance_f32 S;
-
-    int16_t *pBuf = &audioBuf[NDUMMY + (ch != 0)];
-    for (i = 0; i < NSAMPLES; i++)
-    {
-
-        rfft_input[i] = (float)*pBuf * windowfunc[i]; // Blackman window
-        pBuf += 2;
-    }
-
-    arm_rfft_fast_init_f32(&S, NSAMPLES);
-    arm_rfft_fast_f32(&S, rfft_input, rfft_output, 0);
-
-    for (i = 0; i < NSAMPLES / 2; i++)
-    {
-        float complex binf = prfft[i];
-        rfft_mags[i] = cabsf(binf) / (NSAMPLES / 2);
-    }
-}
-
-static void Calc_Power_fft_audiobuf() // calculate u * i ->power
-{
-    //two channels
-    int i;
-    arm_rfft_fast_instance_f32 S;
-
-    int16_t *pBuf = &audioBuf[NDUMMY + 0];
-    for (i = 0; i < NSAMPLES; i++)
-    {
-        rfft_input[i] = (float)*pBuf * windowfunc[i]; // Blackman window
-        pBuf += 2;
-    }
-
-    arm_rfft_fast_init_f32(&S, NSAMPLES);
-    arm_rfft_fast_f32(&S, rfft_input, rfft_output, 0);
-
-    for (i = 0; i < NSAMPLES / 2; i++)
-    {
-        float complex binf = prfft[i];
-        rfft_mags[i] = cabsf(binf) / (NSAMPLES / 2);
-    }
-
-    pBuf = &audioBuf[NDUMMY + 1];
-    for (i = 0; i < NSAMPLES; i++)
-    {
-        rfft_input[i] = (float)*pBuf * windowfunc[i]; // Blackman window
-        pBuf += 2;
-    }
-
-    arm_rfft_fast_init_f32(&S, NSAMPLES);
-    arm_rfft_fast_f32(&S, rfft_input, rfft_output, 0);
-
-    for (i = 0; i < NSAMPLES / 2; i++)
-    {
-        float complex binf1 = prfft[i];
-        rfft_mags[i] = cabsf(binf1) / (NSAMPLES / 2);
-    }
-}
-
 static float Maxmag, Average;
 
 int CalcMaxBin(unsigned long frqu1)
@@ -140,8 +112,7 @@ int CalcMaxBin(unsigned long frqu1)
 
     if (frqu1 != 0) // 0: don't toggle frequency
         GEN_SetLOFreq(frqu1);
-    DSP_Sample();
-    Calc_fft_audiobuf(0);
+    SP_SampleFFT(0);
     //Calculate max magnitude bin
     SumVal = 0.0;
     for (n = 4; n < 193; n++) // 400 Hz .. 18 kHz
@@ -154,6 +125,8 @@ int CalcMaxBin(unsigned long frqu1)
             idxmax = n;
         }
     }
+    if (idxmax < 0)
+        return 0; // nothing above the current maximum
     // calculate noise background:
     SumVal -= Maxmag;                       //exclude maximum
     SumVal -= fabsf(rfft_mags[idxmax - 1]); // exclude neighbors of maximum
@@ -166,38 +139,6 @@ int CalcMaxBin(unsigned long frqu1)
         return 0; // no peak in the bin's
 }
 
-float ParabolicInterpolation(float y1, float y2, float y3, //values for frequencies x1, x2, x3
-                             float x1, float x2, float x3, //y values of  of respective frequencies
-                             float x)                      //Frequency between x2 and x3 where we want to interpolate result
-{
-    float z1 = (y3 - y2) / (x3 - x2);
-    float z2 = (y2 - y1) / (x2 - x1);
-    float a = (z1 - z2) / (x3 - x1); // a may be zero (if all points are collinear)
-    float b = (z1 * (x2 - x1) + z2 * (x3 - x2)) / (x3 - x1);
-    float res = (x - x2) * (a * (x - x2) + b) + y2; // avoid the powf function
-    return res;
-}
-
-// List 10*log10(u) ->  attenuation in dB
-float fV[14] = {49.f, 42.52f, 39.6f, 37.56f, 34.61f, 32.55f, 27.61f, 22.63f, 17.8f, 14.76f, 13.26f, 12.7f, 7.3f, 5.f}; // values (raw) for 0 dB .. -100 dB
-float dB[14] = {5, 0, -6, -10, -16, -20, -30, -40, -50, -60, -70, -80, -90, -100};                                     // two more than necessary, because of the upper and lower end
-
-float Calc_dB1(float z)
-{
-    int i;
-    for (i = 1; i < 13; i++)
-    {
-        if (z >= fV[i])
-            break;
-    }
-    return ParabolicInterpolation(dB[i - 1], dB[i], dB[i + 1], fV[i - 1], fV[i], fV[i + 1], z);
-}
-
-float Calc_dB(float z)
-{
-
-    return 2.1252f * z - 91.8f;
-}
 
 float DSP_GetValue(uint32_t freq, int iterations)
 {
@@ -214,9 +155,89 @@ static int counter;
 static unsigned long fx;
 static int binx, found;
 
+// ---- Result card (right of the search buttons) -------------------------------
+#define CX 136
+#define CY 56
+#define CW 336
+#define CH 172
+#define DBM_MIN (-80.f) // level bar range
+#define DBM_MAX (10.f)
+
+static void Card_Begin(const char *label)
+{
+    LCD_BeginFrame();
+    UI_Card(CX, CY, CW, CH, 0);
+    UI_Text(FONT_FRAN, CX + 14, CY + 8, label, UI_SUB);
+}
+
+// Big number (FONT_BDIGITS) with its unit after it
+static void Card_Big(const char *num, const char *unit, LCDColor c)
+{
+    int w = FONT_GetStrPixelWidth(FONT_BDIGITS, num);
+    UI_Text(FONT_BDIGITS, CX + 14, CY + 28, num, c);
+    UI_Text(FONT_FRANBIG, CX + 14 + w + 8, CY + 28 + FONT_GetHeight(FONT_BDIGITS) - FONT_GetHeight(FONT_FRANBIG) - 4, unit, c);
+}
+
+static void Card_Msg(const char *label, const char *line1, const char *line2)
+{
+    Card_Begin(label);
+    UI_Text(FONT_FRANBIG, CX + 14, CY + 40, line1, UI_TXT);
+    if (line2)
+        UI_Text(FONT_FRAN, CX + 14, CY + 80, line2, UI_SUB);
+    LCD_EndFrame();
+}
+
+static void Card_Idle(void)
+{
+    char s[48];
+    Card_Begin("Ready");
+    UI_Text(FONT_FRANBIG, CX + 14, CY + 34, "Choose a search", UI_TXT);
+    UI_Text(FONT_FRAN, CX + 14, CY + 76, "FULL:  0.5 - 30 MHz", UI_SUB);
+    UI_Text(FONT_FRAN, CX + 14, CY + 98, "HAM:  HF amateur bands", UI_SUB);
+    sprintf(s, "BAND:  %lu - %lu kHz", lower / 1000, upper / 1000);
+    UI_Text(FONT_FRAN, CX + 14, CY + 120, s, UI_SUB);
+    UI_Text(FONT_FRAN, CX + 14, CY + 142, "Touch the screen to stop a search", UI_SUB);
+    LCD_EndFrame();
+}
+
+// Search progress: frequency being tested
+static void Card_Scan(unsigned long hz)
+{
+    char s[16];
+    Card_Begin("Searching...");
+    sprintf(s, "%lu", hz / 1000);
+    Card_Big(s, "kHz", UI_SUB);
+    UI_Text(FONT_FRAN, CX + 14, CY + 142, "Touch the screen to stop", UI_SUB);
+    LCD_EndFrame();
+}
+
+// Three significant digits: 1.23, 12.3, 123
+static void fmt3(char *s, float v, const char *unit)
+{
+    sprintf(s, v >= 99.95f ? "%.0f %s" : (v >= 9.995f ? "%.1f %s" : "%.2f %s"), v, unit);
+}
+
+static void fmt_power(char *s, float mw)
+{
+    if (mw >= 1.f)
+        fmt3(s, mw, "mW");
+    else if (mw >= 0.001f)
+        fmt3(s, mw * 1000.f, "uW");
+    else
+        fmt3(s, mw * 1e6f, "nW");
+}
+
+// Raw peak value (Maxmag * 5, * 1.5 above the Si5351 maximum) to millivolts
+static float raw_to_mv(float raw)
+{
+    if (raw > 500.0f)
+        return raw * 0.0149f - 0.5587f; // must be better calibrated !!
+    return raw * 0.0137f - 0.0462f;
+}
+
 void FX_ShowResult(void)
 {
-    char string1[40];
+    char s[24];
     float PowerMax, powermw, powerdb;
     unsigned long testFreq, fmaxSIhz = CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ);
 
@@ -230,36 +251,71 @@ void FX_ShowResult(void)
         // trigger value: ~ 0.224mV <=> -60 dBm: 16.4
 
         testFreq = fx - (int)(float)(binx * 93.75f);
-        if (PowerMax > 500.0)
-            PowerMax = PowerMax * 0.0149f - 0.5587f; // must be better calibrated !!
-        else
-            PowerMax = PowerMax * 0.0137f - 0.0462f; // mV
+        PowerMax = raw_to_mv(PowerMax);
         powermw = PowerMax * PowerMax / 50000.0f;
         powerdb = 10.0 * log10f(powermw);
-        if (auto1 == 0)
-            LCD_FillRect((LCDPoint){132, 100}, (LCDPoint){479, 160}, BackGrColor);
-        if (testFreq > 100000000ul)
-            sprintf(string1, "U: %.1f mV, F: %.3f MHz     ", PowerMax, (float)(testFreq + 500) / 1000000);
+
+        Card_Begin("Signal found");
+        if (testFreq >= 100000000ul)
+        {
+            sprintf(s, "%.3f", (float)(testFreq + 500) / 1000000);
+            Card_Big(s, "MHz", UI_ACC);
+        }
         else
-            sprintf(string1, "U: %.1f mV, F: %.1f kHz     ", PowerMax, (float)(testFreq) / 1000);
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 132, 100, string1);
-        if (powermw > 1.0f)
-            sprintf(string1, "P: %.3f mW = %.1f dBm  ", powermw, powerdb);
-        else
-            sprintf(string1, "P: %.3f uW = %.0f dBm    ", powermw * 1000, powerdb);
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 132, 160, string1);
+        {
+            sprintf(s, "%.1f", (float)(testFreq) / 1000);
+            Card_Big(s, "kHz", UI_ACC);
+        }
+        LCD_HLine(LCD_MakePoint(CX + 14, CY + 84), CW - 28, UI_EDGE);
+
+        // three columns: voltage, level in dBm, power
+        static const char *const lab[3] = {"Voltage", "Level", "Power"};
+        for (int i = 0; i < 3; i++)
+            UI_Text(FONT_FRAN, CX + 14 + i * 104, CY + 90, lab[i], UI_SUB);
+        fmt3(s, PowerMax, "mV");
+        UI_Text(FONT_FRANBIG, CX + 14, CY + 108, s, UI_TXT);
+        sprintf(s, "%.0f dBm", powerdb);
+        UI_Text(FONT_FRANBIG, CX + 14 + 104, CY + 108, s, UI_TXT);
+        fmt_power(s, powermw);
+        UI_Text(FONT_FRANBIG, CX + 14 + 208, CY + 108, s, UI_TXT);
+
+        // level bar DBM_MIN .. DBM_MAX, a tick every 10 dB
+        int bx = CX + 14, bw = CW - 28, by = CY + 148, bh = 12;
+        float r = (powerdb - DBM_MIN) / (DBM_MAX - DBM_MIN);
+        if (r < 0.f)
+            r = 0.f;
+        if (r > 1.f)
+            r = 1.f;
+        int fw = (int)(r * bw + 0.5f);
+        LCDColor bc = powerdb > 0.f ? UI_WARN : (powerdb > -20.f ? UI_ACC : UI_GOOD);
+        UI_Box(bx, by, bw, bh, UI_TILE, UI_TILE, 0);
+        if (fw > 2)
+            UI_Box(bx, by, fw, bh, bc, bc, 0);
+        for (int d = 1; d < (int)((DBM_MAX - DBM_MIN) / 10.f); d++)
+            LCD_VLine(LCD_MakePoint(bx + d * bw * 10 / (int)(DBM_MAX - DBM_MIN), by + bh + 1), 3, UI_EDGE);
+        LCD_EndFrame();
     }
     else
-    {
-        LCD_FillRect((LCDPoint){132, 100}, (LCDPoint){479, 190}, BackGrColor);
-        FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 150, 160, "No signal found");
-    }
+        Card_Msg("Result", "No signal found", "Nothing above about -40 dBm in this range");
+}
+
+static int test;
+
+// Whole screen: title bar, buttons, idle card
+static void DrawScreen(void)
+{
+    UI_Begin("Find signal");
+    UI_DrawButtons(tb_Scan, SCAN_NBTN);
+    Card_Idle();
+    if (test)
+        UI_Frame(tb_Scan[6].x, tb_Scan[6].y, tb_Scan[6].w, tb_Scan[6].h, UI_ACC);
+    UI_End();
 }
 
 void SetUpperLower(void)
 {
-    if (span > 15)
-        span = 15;
+    if (span > BS4M)
+        span = BS4M; // max. 4 MHz
     if (span >= 5)
     {
         if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
@@ -269,8 +325,11 @@ void SetUpperLower(void)
         }
         else
         {
-            upper = (f1 + BSVALUES[span] / 2) * 1000;
-            lower = (f1 - BSVALUES[span] / 2) * 1000;
+            uint32_t half = BSVALUES[span] / 2;
+            if (f1 < half + 100)
+                f1 = half + 100; // keep the lower edge at 100 kHz or more
+            upper = (f1 + half) * 1000;
+            lower = (f1 - half) * 1000;
         }
     }
     else
@@ -302,9 +361,11 @@ int OneBandExec(void)
     }
     else
     {
-        LCD_FillRect((LCDPoint){132, 100}, (LCDPoint){479, 190}, BackGrColor);
         if (res == -1)
+        {
+            Card_Msg("Result", "Search stopped", 0);
             return -1; // touch interrupt
+        }
     }
     return 0;
 }
@@ -314,7 +375,6 @@ int ScanFull(void)
     int res;
     //unsigned long fx1;
     //int binx1;
-    LCD_FillRect((LCDPoint){132, 100}, (LCDPoint){479, 190}, BackGrColor);
 
     found = 0;
     Maxmag = 0.005;
@@ -342,25 +402,20 @@ void Full(void)
 
     if (sScan_Meas == 1)
         return;
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     if (selector == 3)
         selector = 0;
     else
     {
         selector = 3;
-        LCD_Rectangle((LCDPoint){2, 60}, (LCDPoint){122, 96}, 0xffff0000);   // red (active)
-        LCD_Rectangle((LCDPoint){3, 61}, (LCDPoint){121, 95}, 0xffff0000);   // red (active)
-        LCD_Rectangle((LCDPoint){2, 160}, (LCDPoint){122, 196}, 0xffffffff); //white
-        LCD_Rectangle((LCDPoint){3, 161}, (LCDPoint){121, 195}, 0xffffffff); //white
-        LCD_Rectangle((LCDPoint){2, 110}, (LCDPoint){122, 146}, 0xffffffff); //white
-        LCD_Rectangle((LCDPoint){3, 109}, (LCDPoint){121, 145}, 0xffffffff); //white
+        MarkButton(0, 1);
+        MarkButton(5, 0);
+        MarkButton(1, 0);
         ScanFull();
     }
     selector = 0;
-    LCD_Rectangle((LCDPoint){2, 60}, (LCDPoint){122, 96}, 0xffffffff); //white
-    LCD_Rectangle((LCDPoint){3, 61}, (LCDPoint){121, 95}, 0xffffffff); //white
+    MarkButton(0, 0);
 }
 
 int OneBand(void)
@@ -369,23 +424,18 @@ int OneBand(void)
 
     if (sScan_Meas == 1)
         return 0;
-    LCD_FillRect((LCDPoint){132, 100}, (LCDPoint){479, 190}, BackGrColor);
     FreqFound = 0;
     cycl3 = 49;
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     if (selector == 1)
         selector = 0;
     else
     {
         selector = 1;
-        LCD_Rectangle((LCDPoint){2, 160}, (LCDPoint){122, 196}, 0xffff0000); // red (active)
-        LCD_Rectangle((LCDPoint){3, 161}, (LCDPoint){121, 195}, 0xffff0000); // red (active)
-        LCD_Rectangle((LCDPoint){2, 60}, (LCDPoint){122, 96}, 0xffffffff);   //white
-        LCD_Rectangle((LCDPoint){3, 61}, (LCDPoint){121, 95}, 0xffffffff);   //white
-        LCD_Rectangle((LCDPoint){2, 110}, (LCDPoint){122, 146}, 0xffffffff); //white
-        LCD_Rectangle((LCDPoint){3, 109}, (LCDPoint){121, 145}, 0xffffffff); //white
+        MarkButton(5, 1);
+        MarkButton(0, 0);
+        MarkButton(1, 0);
         SetUpperLower();
         if (auto1 == 0)
             ret = OneBandExec();
@@ -406,8 +456,7 @@ int OneBand(void)
         }
     }
     selector = 0;
-    LCD_Rectangle((LCDPoint){2, 160}, (LCDPoint){122, 196}, 0xffffffff); //white
-    LCD_Rectangle((LCDPoint){3, 161}, (LCDPoint){121, 195}, 0xffffffff); //white
+    MarkButton(5, 0);
     if (ret == -1)
     {
     }
@@ -462,27 +511,21 @@ void HamBands(void)
 {
     if (sScan_Meas == 1)
         return;
-    LCD_FillRect((LCDPoint){132, 100}, (LCDPoint){479, 190}, BackGrColor);
     FreqFound = 0;
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     if (selector == 2)
         selector = 0;
     else
     {
         selector = 2;
-        LCD_Rectangle((LCDPoint){2, 110}, (LCDPoint){122, 146}, 0xffff0000); // red (active)
-        LCD_Rectangle((LCDPoint){3, 109}, (LCDPoint){121, 145}, 0xffff0000); // red (active)
-        LCD_Rectangle((LCDPoint){2, 60}, (LCDPoint){122, 96}, 0xffffffff);   //white
-        LCD_Rectangle((LCDPoint){3, 61}, (LCDPoint){121, 95}, 0xffffffff);   //white
-        LCD_Rectangle((LCDPoint){2, 160}, (LCDPoint){122, 196}, 0xffffffff); //white
-        LCD_Rectangle((LCDPoint){3, 161}, (LCDPoint){121, 195}, 0xffffffff); //white
+        MarkButton(1, 1);
+        MarkButton(0, 0);
+        MarkButton(5, 0);
         HamBandsExec();
     }
     selector = 0;
-    LCD_Rectangle((LCDPoint){2, 110}, (LCDPoint){122, 146}, 0xffffffff); //white
-    LCD_Rectangle((LCDPoint){3, 109}, (LCDPoint){121, 145}, 0xffffffff); //white
+    MarkButton(1, 0);
 }
 
 void SCExit(void)
@@ -496,58 +539,50 @@ void SCExit(void)
 void freq(void)
 {
     //int band;
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
-    if (span > 15)
-        span = 15; // (max. 4 MHz)
-    PanFreqWindow(&f1, &span);
-    // if(selector==1){//  "One Band"
-    if (span >= 5)
+    if (span > BS4M)
+        span = BS4M; // (max. 4 MHz)
+    // PanFreqWindow sets the frequency to 0 on Cancel: work on copies and
+    // take them only when OK changed something
+    uint32_t nf = f1;
+    BANDSPAN nspan = span;
+    if (PanFreqWindow(&nf, &nspan, false) && nf != 0)
     {
-        upper = (f1 + BSVALUES[span] / 2) * 1000;
-        lower = (f1 - BSVALUES[span] / 2) * 1000;
+        f1 = nf;
+        span = nspan;
+    }
+    SetUpperLower(); // the same range rule as One band and Spectrum
+    AreaSelected = 1;
+    if (sScan_Meas == 1)
+    { // came from the graph: show it again with the new range
+        LCD_BeginFrame();
+        LCD_FillAll(UI_BG);
+        UI_DrawButtons(tb_Scan, SCAN_NBTN);
+        if (test)
+            MarkButton(6, 1);
+        Spectrum_Show();
+        LCD_EndFrame();
+        SpectrumExec(1);
     }
     else
-    {
-        lower = f1 * 1000;
-        upper = (f1 + BSVALUES[span]) * 1000;
-
-        /* else if(span!=100){
-            band=GetBandNr(f1*1000);
-            if(band!=-1){
-               upper=GetUpper(band);
-               lower=GetLower(band);
-            }
-            else{
-                upper=(f1 + BSVALUES[span] / 2)*1000;
-                lower=(f1 - BSVALUES[span] / 2)*1000;
-            }*/
-    }
-    // OneBandExec();
-
-    AreaSelected = 1;
+        DrawScreen();
 }
-static int test;
-
 void Test(void)
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
     if (test == 0)
     {
         test = 1;
         GEN_SetF0Freq(3500000ul);                                              // **** 3500 kHz ****
-        LCD_Rectangle((LCDPoint){290, 234}, (LCDPoint){348, 270}, 0xffff0000); //red
-        LCD_Rectangle((LCDPoint){291, 233}, (LCDPoint){347, 269}, 0xffff0000); //red
+        MarkButton(6, 1);
     }
     else
     {
         test = 0;
         GEN_SetF0Freq(0);
-        LCD_Rectangle((LCDPoint){290, 234}, (LCDPoint){348, 270}, 0xffffffff); //white
-        LCD_Rectangle((LCDPoint){291, 233}, (LCDPoint){347, 269}, 0xffffffff); //white
+        MarkButton(6, 0);
     }
 }
 
@@ -616,22 +651,103 @@ int Delta(int binMax0, int binMax1, int binMax2)
     return 0;
 }
 
+// ---- Spectrum graph -------------------------------------------------------------
+// The scan stores one value per screen column; the whole graph (header with the
+// peak, grid, columns) is drawn as one frame, so nothing is wiped while updating.
+#define G_X0 30
+#define G_X1 470               // columns G_X0 .. G_X1 - 1
+#define G_TOP (UI_BAR_H + 6)   // below the header bar
+#define G_BOT (LCD_GetHeight() - 70)
+#define SP_COL LCD_RGB(120, 190, 255)
+static float s_col[480];       // signal per column, 0: none
+static int s_peak_x = -1;      // column of the peak
+static char s_peak_f[20];      // peak frequency, "" when no peak
+static char s_peak_db[16];     // peak level
+static int s_state;            // 0: first scan running, 1: done
+static uint32_t s_last_draw;
+
+// The old full-height scale (dB label n at y = n * 27 + 16, bottom G_BOT)
+// squeezed into G_TOP .. G_BOT
+static int gy(int y_old)
+{
+    return G_TOP + (y_old - 2) * (G_BOT - G_TOP) / (G_BOT - 2);
+}
+
+static int col_y(float v)
+{
+    int y = (int)(LCD_GetHeight() - 23 - (int)(60 * log10f(v)));
+    if (y < 2)
+        y = 2;
+    if (y > G_BOT)
+        y = G_BOT;
+    return gy(y);
+}
+
+static void Graph_Clear(void)
+{
+    memset(s_col, 0, sizeof(s_col));
+    s_peak_x = -1;
+    s_peak_f[0] = 0;
+    s_state = 0;
+}
+
+static void Graph_Header(void)
+{
+    LCD_FillRect(LCD_MakePoint(0, 0), LCD_MakePoint(479, UI_BAR_H - 1), UI_BAR);
+    LCD_FillRect(LCD_MakePoint(0, UI_BAR_H), LCD_MakePoint(479, UI_BAR_H + 1), UI_ACC);
+    if (s_peak_f[0])
+    { // "Peak  3601.2 kHz   -8 dBm", centred
+        const char *p = "Peak";
+        int w1 = FONT_GetStrPixelWidth(FONT_FRANBIG, p);
+        int w2 = FONT_GetStrPixelWidth(FONT_FRANBIG, s_peak_f);
+        int w3 = FONT_GetStrPixelWidth(FONT_FRANBIG, s_peak_db);
+        int x = (480 - (w1 + 14 + w2 + 24 + w3)) / 2;
+        int y = (UI_BAR_H - FONT_GetHeight(FONT_FRANBIG)) / 2;
+        UI_Text(FONT_FRANBIG, x, y, p, UI_SUB);
+        UI_Text(FONT_FRANBIG, x + w1 + 14, y, s_peak_f, UI_ACC);
+        UI_Text(FONT_FRANBIG, x + w1 + 14 + w2 + 24, y, s_peak_db, UI_TXT);
+    }
+    else
+        UI_TextC(FONT_FRANBIG, 0, 0, 480, UI_BAR_H, s_state ? "No peak above about -40 dBm" : "Spectrum: scanning...", UI_SUB);
+}
+
+static void Graph_Draw(void)
+{
+    char s[8];
+    LCD_BeginFrame();
+    LCD_FillRect(LCD_MakePoint(0, UI_BAR_H + 2), LCD_MakePoint(479, G_BOT), UI_BG);
+    Graph_Header();
+    for (int n = 0; n < 7; n++)
+    { // dB scale and grid
+        int yofs = gy(n * 27 + 16);
+        sprintf(s, "%d", (int)dBs[n]);
+        FONT_Write(FONT_FRAN, UI_SUB, UI_BG, 5, yofs - 9, s);
+        LCD_HLine(LCD_MakePoint(G_X0, yofs), G_X1 - G_X0, UI_EDGE);
+    }
+    for (int x = G_X0; x < G_X1; x++)
+        if (s_col[x] > 0.f)
+        {
+            int y = col_y(s_col[x]);
+            LCD_VLine(LCD_MakePoint(x, y), G_BOT - y + 1, SP_COL);
+        }
+    if (s_peak_x >= G_X0 && s_peak_x < G_X1 && s_peak_f[0])
+    {
+        int y = col_y(s_col[s_peak_x]);
+        for (int x = s_peak_x - 1; x <= s_peak_x + 1; x++)
+            LCD_VLine(LCD_MakePoint(x, y), G_BOT - y + 1, UI_ACC);
+    }
+    LCD_EndFrame();
+    s_last_draw = HAL_GetTick();
+}
+
+// Store the current 'signal' for column x; the graph is redrawn every 150 ms
 void ShowSpectLine(int x)
 {
-    int y, h;
-    h = LCD_GetHeight();
-
-    if ((x < 480) && (x > 29) && (signal > 0))
-    {
-        y = (int)60 * log10f(signal);
-        y = (int)(h - 23 - y);
-        if (y < 0)
-            y = 0;
-        if (y > h - 69)
-            y = h - 69;
-        LCD_Line(LCD_MakePoint(x, h - 70), LCD_MakePoint(x, y), TextColor); //TextColor
-        LCD_Line(LCD_MakePoint(x, y + 1), LCD_MakePoint(x, 2), BackGrColor);
-    }
+    if (x < G_X0 || x >= G_X1)
+        return;
+    s_col[x] = signal > 0.f ? signal : 0.f;
+    if (HAL_GetTick() - s_last_draw > 150)
+        Graph_Draw();
 }
 
 int SpectrumExec(int graph)
@@ -639,10 +755,9 @@ int SpectrumExec(int graph)
 
     float sum1, flabel, MaxiMag, steps, MaxMag0, MaxMag1, MaxMag2, Faktor, testFreq, fraction;
     int AggregatedPoints, x, l, w, k, delta, n;
-    int yofs, LastX;
+    int LastX;
     //uint32_t power, t;
     //unsigned long FLow;
-    char s[20];
     char f[25];
     int MaxiBin = 0, binMax0, binMax1, binMax2, linediv = 0, lmod = 0;
     unsigned long MaxiFreq = 0, fmaxSIhz = CFG_GetParam(CFG_PARAM_SI5351_MAX_FREQ);
@@ -670,6 +785,8 @@ int SpectrumExec(int graph)
     else
         k = 450;
 
+    if (graph == 0)
+        Card_Scan(upper);
     Faktor = (float)((float)k / (upper - lower));
     AggregatedPoints = (steps + 225) / k; // number of measures, aggregated to 1 point (rounded)
     if (AggregatedPoints <= 1)
@@ -703,7 +820,7 @@ int SpectrumExec(int graph)
 
                     if (l + w > 460)
                         l = 460 - w;
-                    FONT_Write(FONT_FRAN, TextColor, BackGrColor, l, 210, f);
+                    FONT_Write(FONT_FRAN, UI_TXT, UI_BG, l, 210, f);
                     LCD_VLine(LCD_MakePoint(x - 1, 205), 5, LCD_COLOR_RED);
                     LCD_VLine(LCD_MakePoint(x + 1, 205), 5, LCD_COLOR_RED);
                 }
@@ -725,8 +842,7 @@ int SpectrumExec(int graph)
                     if (TOUCH_Poll(&pt))
                         return -1;
                 }
-                DSP_Sample();
-                Calc_fft_audiobuf(0);
+                SP_SampleFFT(0);
                 for (n = 0; n < 225; n++) // 0 Hz .. 20.625 kHz
                 {
                     signal = rfft_mags[n];
@@ -739,8 +855,7 @@ int SpectrumExec(int graph)
                     if (TOUCH_Poll(&pt))
                         return -1;
                 }
-                DSP_Sample();
-                Calc_fft_audiobuf(0);
+                SP_SampleFFT(0);
                 for (n = 0; n < 225; n++) // 0 Hz .. 20.625 kHz
                 {
                     signal = rfft_mags[n];
@@ -755,8 +870,7 @@ int SpectrumExec(int graph)
                     if (TOUCH_Poll(&pt))
                         return -1;
                 }
-                DSP_Sample();
-                Calc_fft_audiobuf(0);
+                SP_SampleFFT(0);
                 for (n = 0; n < 225; n++) // 0 Hz .. 20.625 kHz
                 {
                     signal = rfft_mags[n];
@@ -775,8 +889,7 @@ int SpectrumExec(int graph)
                         if (TOUCH_Poll(&pt))
                             return -1;
                     }
-                    DSP_Sample();
-                    Calc_fft_audiobuf(0);
+                    SP_SampleFFT(0);
                     for (n = 0; n < 2 * 225 * Faktor; n++) // 0 Hz .. 20.625 kHz
                     {
                         signal = rfft_mags[n];
@@ -786,13 +899,10 @@ int SpectrumExec(int graph)
                 }
             }
 
-            for (n = 0; n < 7; n++)
-            { // paint vertical scale
-                yofs = n * 27 + 16;
-                sprintf(s, "%d", (int)dBs[n]);
-                FONT_Write(FONT_FRAN, TextColor, BackGrColor, 5, yofs - 9, s);
-                LCD_HLine(LCD_MakePoint(30, yofs), 450, LCD_COLOR_DARKGRAY);
-            }
+            s_peak_x = -1;
+            s_peak_f[0] = 0;
+            s_state = 1;
+            Graph_Draw();
             return 2;
         }
     }
@@ -849,8 +959,7 @@ int SpectrumExec(int graph)
                 if (k > 20)
                 {
                     k = 0;
-                    sprintf(f, "F: %d kHz     ", (int)actFreq / 1000);
-                    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 132, 100, f);
+                    Card_Scan(actFreq);
                 }
             }
             actFreq -= 17500ul;
@@ -912,7 +1021,7 @@ int SpectrumExec(int graph)
                     {
                         if ((n < 470) && (n > 29))
                         {
-                            LCD_VLine(LCD_MakePoint(n, 2), 201, BackGrColor); //delete old content
+                            s_col[n] = 0.f; //delete old content
                         }
                         else
                             break;
@@ -927,22 +1036,11 @@ int SpectrumExec(int graph)
                 if (k > 20)
                 {
                     k = 0;
-                    sprintf(f, "F: %d kHz     ", (int)actFreq / 1000);
-                    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 132, 100, f);
+                    Card_Scan(actFreq);
                 }
             }
             actFreq -= 52500;
         } // end "for"
-    }
-    if (graph == 1)
-    {
-        for (n = 0; n < 7; n++)
-        { // paint vertical scale
-            yofs = n * 27 + 16;
-            sprintf(s, "%d", (int)dBs[n]);
-            FONT_Write(FONT_FRAN, TextColor, BackGrColor, 5, yofs - 9, s);
-            LCD_HLine(LCD_MakePoint(30, yofs), 450, LCD_COLOR_DARKGRAY);
-        }
     }
     MaxMag0 = MaxiMag;
 
@@ -986,117 +1084,133 @@ int SpectrumExec(int graph)
     {
         x = 470 - (int)((double)(upper - MaxiFreq + binx * 93.75f) * Faktor + 0.5f);
         testFreq = (float)(fx - (int)(float)(binx * 93.75f + 0.05)) / 1000;
-        if (testFreq < 100000)
-            sprintf(f, "%.1f kHz ", (float)testFreq);
+        if (signal * 5.0f > 164.0f) // same trigger as the result card: about -40 dBm
+        {
+            if (testFreq < 100000)
+                sprintf(s_peak_f, "%.1f kHz", (float)testFreq);
+            else
+                sprintf(s_peak_f, "%.3f MHz", (float)testFreq / 1000);
+            float mv = raw_to_mv(signal * 5.0f);
+            sprintf(s_peak_db, "%.0f dBm", 10.0f * log10f(mv * mv / 50000.0f));
+            s_peak_x = x;
+        }
         else
-            sprintf(f, "%.2f MHz ", (float)testFreq / 1000);
-        if (x < 235)
-            k = 235;
-        else
-            k = 45;
-        if (signal > 164) // trigger value
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, k, 10, f);
-        ShowSpectLine(x); // correction
+        {
+            s_peak_f[0] = 0;
+            s_peak_x = -1;
+        }
+        s_state = 1;
+        if (x >= G_X0 && x < G_X1)
+            s_col[x] = signal; // correction
+        Graph_Draw();
     }
     Maxmag = MaxiMag;
     found = 1;
     return 2;
 }
 
-void Spectrum(void)
+// New, empty graph over the search screen (bottom buttons stay)
+static void Spectrum_Show(void)
 {
-
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(100);
     SetUpperLower();
     sScan_Meas = 1;
-    LCD_Rectangle((LCDPoint){352, 234}, (LCDPoint){478, 270}, 0xffff0000); //red
-    LCD_Rectangle((LCDPoint){351, 233}, (LCDPoint){477, 269}, 0xffff0000); //red
     selector = 4;
-    LCD_FillRect(LCD_MakePoint(0, 0), LCD_MakePoint(479, 232), BackGrColor);
+    LCD_FillRect(LCD_MakePoint(0, 0), LCD_MakePoint(479, 232), UI_BG);
+    Graph_Clear();
     breaker = 0;
-    if (auto1 == 0)
-        SpectrumExec(1);
-    else
-    {
-        for (;;)
-        {
-            cycl3++;
-            Sleep(20);
-            if (cycl3 % 10 == 0)
-                if (TOUCH_IsPressed())
-                    break;
-            if (cycl3 >= 50)
-            { // 20 * 50 ms = 1s
-                cycl3 = 0;
-                SpectrumExec(1);
-            }
-        }
-    }
-    auto1 = 0;
-    //   sScan_Meas=0;
-    LCD_Rectangle((LCDPoint){352, 234}, (LCDPoint){478, 270}, 0xffffffff); //white
-    LCD_Rectangle((LCDPoint){351, 233}, (LCDPoint){477, 269}, 0xffffffff);
 }
 
+// Auto: a new scan about every second, until the screen is touched.
+// A touch on Exit leaves the graph at once, any other touch only stops Auto.
+static void Spectrum_Auto(void)
+{
+    auto1 = 1;
+    MarkButton(3, 1);
+    for (;;)
+    {
+        if (SpectrumExec(1) == -1)
+            break; // touched during the scan
+        int i;
+        for (i = 0; i < 25 && !TOUCH_IsPressed(); i++)
+            Sleep(20);
+        if (i < 25)
+            break;
+    }
+    TOUCH_Poll(&pt);
+    while (TOUCH_IsPressed())
+        TOUCH_Poll(&pt);
+    if (UI_FindButton(&tb_Scan[2], 1, pt) == 0) // EXIT
+        sRepaint = 1;
+    auto1 = 0;
+    MarkButton(3, 0);
+}
+
+// Spectrum: one scan (or Auto scans when Auto was selected before)
+void Spectrum(void)
+{
+    TOUCH_WaitRelease();
+    Sleep(100);
+    if (sScan_Meas == 0 || auto1)
+        Spectrum_Show(); // first time: new graph; again: rescan over the old one
+    if (auto1)
+        Spectrum_Auto();
+    else
+        SpectrumExec(1);
+}
+
+// Auto: on the graph it starts the repeated scans at once; on the search
+// screen it switches the repetition of "One band" on or off.
 void Auto(void)
 {
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     Sleep(100);
-    if (auto1 == 0)
+    if (sScan_Meas == 1)
     {
-        auto1 = 1;
-        LCD_Rectangle((LCDPoint){80, 234}, (LCDPoint){150, 270}, 0xffff0000); // red (active)
-        LCD_Rectangle((LCDPoint){81, 235}, (LCDPoint){149, 269}, 0xffff0000); // red (active)
+        Spectrum_Auto();
+        return;
     }
-    else
-    {
-        auto1 = 0;
-        LCD_Rectangle((LCDPoint){80, 234}, (LCDPoint){150, 270}, 0xffffffff); //white
-        LCD_Rectangle((LCDPoint){81, 235}, (LCDPoint){149, 269}, 0xffffffff); //white
-    }
+    auto1 = !auto1;
+    MarkButton(3, auto1);
 }
 
-static const TEXTBOX_t tb_Scan[] = {
-    (TEXTBOX_t){.x0 = 2, .y0 = 60, .text = "Full Scale", .font = FONT_FRANBIG, .width = 120, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))Full, .cbparam = 1, .next = (void *)&tb_Scan[1]},
-    (TEXTBOX_t){.x0 = 2, .y0 = 110, .text = "Ham Bands", .font = FONT_FRANBIG, .width = 120, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))HamBands, .cbparam = 1, .next = (void *)&tb_Scan[2]},
-    (TEXTBOX_t){.x0 = 2, .y0 = 234, .text = "Exit", .font = FONT_FRANBIG, .width = 70, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_RED, .cb = (void (*)(void))SCExit, .cbparam = 1, .next = (void *)&tb_Scan[3]},
-    (TEXTBOX_t){.x0 = 80, .y0 = 234, .text = "Auto", .font = FONT_FRANBIG, .width = 70, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))Auto, .cbparam = 1, .next = (void *)&tb_Scan[4]},
-    (TEXTBOX_t){.x0 = 160, .y0 = 234, .text = "Frequency", .font = FONT_FRANBIG, .width = 120, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))freq, .cbparam = 1, .next = (void *)&tb_Scan[5]},
-    (TEXTBOX_t){.x0 = 2, .y0 = 160, .text = "One Band", .font = FONT_FRANBIG, .width = 120, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))OneBand, .cbparam = 1, .next = (void *)&tb_Scan[6]},
-    (TEXTBOX_t){.x0 = 290, .y0 = 234, .text = "Test", .font = FONT_FRANBIG, .width = 58, .height = FieldH, .center = 1, .border = 1, .fgcolor = LCD_WHITE, .bgcolor = LCD_BLACK, .cb = (void (*)(void))Test, .cbparam = 1, .next = (void *)&tb_Scan[7]},
-    (TEXTBOX_t){
-        .x0 = 352,
-        .y0 = 234,
-        .text = "Spectrum",
-        .font = FONT_FRANBIG,
-        .width = 126,
-        .height = FieldH,
-        .center = 1,
-        .border = 1,
-        .fgcolor = LCD_WHITE,
-        .bgcolor = LCD_BLACK,
-        .cb = (void (*)(void))Spectrum,
-        .cbparam = 1,
-    },
-
+static const UI_Button_t tb_Scan[SCAN_NBTN] = {
+    UI_EDGE_BTN(2, 60, 126, FieldH, "FULL"),
+    UI_EDGE_BTN(2, 110, 126, FieldH, "HAM"),
+    UI_EDGE_BTN(2, 234, 91, FieldH, "EXIT"),
+    UI_EDGE_BTN(98, 234, 91, FieldH, "AUTO"),
+    UI_EDGE_BTN(194, 234, 91, FieldH, "FREQ"),
+    UI_EDGE_BTN(2, 160, 126, FieldH, "BAND"),
+    UI_EDGE_BTN(290, 234, 91, FieldH, "TEST"),
+    UI_EDGE_BTN(386, 234, 91, FieldH, "SPECT"), // five buttons of one size, 96 px apart
 };
+static void OneBandBtn(void)
+{
+    OneBand();
+}
+static void (*const scan_act[SCAN_NBTN])(void) = {Full, HamBands, SCExit, Auto, freq, OneBandBtn, Test, Spectrum};
+
+static void MarkButton(int idx, int active)
+{
+    const UI_Button_t *tb = &tb_Scan[idx];
+    LCD_BeginFrame();
+    // the frame's corners lie outside the rounded button: clear them first
+    LCD_FillRect(LCD_MakePoint(tb->x, tb->y), LCD_MakePoint(tb->x + tb->w - 1, tb->y + tb->h - 1), UI_BG);
+    UI_DrawButton(tb, 0);
+    if (active)
+        UI_Frame(tb->x, tb->y, tb->w, tb->h, UI_ACC);
+    LCD_EndFrame();
+}
 
 void SPECTR_FindFreq(void)
 {
-    TEXTBOX_CTX_t fctx;
     int cycl1;
 
     AreaSelected = 1;
 
-    //append by KD8CEC
-    rfft_mags = (float *)SDRH_malloc(sizeof(float) * NSAMPLES / 2);
 
     upper = 3900000ul;
     lower = 3500000ul;
-    span = 7;
+    span = BS200;
     selector = 0;
     if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
         f1 = 3500;
@@ -1114,38 +1228,27 @@ Repaint:
     auto1 = 0;
     sExit = 0;
     FreqFound = 0;
-    LCD_FillAll(BackGrColor);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 120, 20, "Find frequency scan mode");
-    Sleep(600);
-
-    TEXTBOX_InitContext(&fctx);
-    TEXTBOX_Append(&fctx, (TEXTBOX_t *)tb_Scan); //Append the very first element of the list in the flash.
-                                                 //It is enough since all the .next fields are filled at compile time.
-    TEXTBOX_DrawContext(&fctx);
+    DrawScreen();
+    Sleep(300);
     //PanFreqWindow(&f1, &span);
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
 
     for (;;)
     {
 
-        if (TEXTBOX_HitTest(&fctx))
+        if (UI_HitTap(tb_Scan, scan_act, SCAN_NBTN) >= 0)
         {
             Sleep(50);
         }
         if (sExit == 1)
         {
-            while (TOUCH_IsPressed())
-                ;
+            TOUCH_WaitRelease();
 
-            //append by KD8CEC
-            SDRH_free(rfft_mags);
             return;
         }
         if (sRepaint == 1)
         {
-            while (TOUCH_IsPressed())
-                ;
+            TOUCH_WaitRelease();
             goto Repaint;
         }
 

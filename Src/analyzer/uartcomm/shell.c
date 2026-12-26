@@ -449,48 +449,9 @@ void shell_task(char key)
     shell_prompt();
 }
 
-void shell_run(char* str)
-{
-    while (*str)
-    {
-        shell_task(*str);
-        if ('\r' == *str)
-        {
-            break;
-        }
-        str++;
-    }
-
-    if ('\0' == *str)
-    {
-        shell_task('\r');
-    }
-}
-
 void shell_str2num(char* p_str, uint32_t* pNum)
 {
     _str2num(p_str, pNum);
-}
-
-void shell_get_args(uint32_t argv[])
-{
-    for (uint32_t i = 1; i < s_shell.num_tokens; i++)
-    {
-        _str2num((char *)s_shell.token[i], &argv[i-1]);
-    }
-}
-
-int32_t shell_argtoi(char* arg)
-{
-
-    if ( (*arg) == '-'|| strncmp("0x", arg, 2))
-    {
-        return (int32_t)atoi(arg);
-    }
-    else
-    {
-        return (int32_t)strtoul(arg, NULL, 16);
-    }
 }
 
 bool shell_cmd_help(uint32_t argc, char* const argv[])

@@ -56,6 +56,7 @@
 
 #endif /* __MAIN_H */
 void Sleep(uint32_t nms);
+extern volatile uint32_t autosleep_timer; // main.c: ticks until the display sleeps
 extern volatile uint32_t secondsCounter;
 //extern uint8_t second;
 

@@ -29,6 +29,7 @@
 
 #include "LCD.h"
 #include "touch.h"
+#include "ui.h"
 #include "font.h"
 #include "config.h"
 #include "ff.h"
@@ -39,16 +40,16 @@
 #include "spectr.h"
 #include "stm32746g_discovery_lcd.h"
 #include "screenshot.h"
+#include "main.h"
 #include "panvswr2.h"
 #include "panfreq.h"
 #include "smith.h"
-#include "textbox.h"
 #include "generator.h"
 #include "FreqCounter.h"
 #include "bitmaps/bitmaps.h"
 #include "si5351.h"
 #include "si5351_hs.h"
-#include "sdram_heap.h"
+#include "sound.h"
 
 #define X0 51
 #define Y0 18
@@ -59,22 +60,12 @@
 #define RED1 LCD_RGB(245, 0, 0)
 #define RED2 LCD_RGB(235, 0, 0)
 
-extern uint8_t AUDIO1;
 
 static void save_snapshot(void);
 
 static int redrawRequired, exitScan;
 
 //static const char *modstr = "CEC v." AAVERSION_CECV " ";
-
-//To have the same range to reduce memory usage
-extern const char *BSSTR[];
-extern const char *BSSTR_HALF[];
-extern const uint32_t BSVALUES[];
-
-#define BSSTR_TRACK BSSTR
-#define BSSTR_TRACK_HALF BSSTR_HALF
-#define BSVALUES_TRACK BSVALUES
 
 static char autoScanFactor = 1;
 static uint32_t f1 = 14000000; //Scan range start frequency, in Hz
@@ -108,15 +99,15 @@ static int FirstRunS21;
 #define S21_BOTTOM_MENU_TOP 243
 #define trackMenu_Length 11
 static const int trackMenus[trackMenu_Length][4] = {
-    {0, S21_BOTTOM_MENU_TOP, 79, 271},    //HOME BUTTON (0)
-    {81, S21_BOTTOM_MENU_TOP, 164, 271},  //SCAN (1)
-    {165, S21_BOTTOM_MENU_TOP, 216, 271}, //ZOOM OUT (2)
-    {217, S21_BOTTOM_MENU_TOP, 268, 271}, //ZOOM IN (3)
-    {269, S21_BOTTOM_MENU_TOP, 352, 271}, //FREQ (4)
+    {0, S21_BOTTOM_MENU_TOP, 60, 272},    //HOME BUTTON (0)
+    {60, S21_BOTTOM_MENU_TOP, 125, 272},  //SCAN (1)
+    {125, S21_BOTTOM_MENU_TOP, 185, 272}, //ZOOM OUT (2)
+    {185, S21_BOTTOM_MENU_TOP, 245, 272}, //ZOOM IN (3)
+    {245, S21_BOTTOM_MENU_TOP, 330, 272}, //FREQ (4)
     {40, 0, 479, 80},                     //FREQ (5)
-    {353, S21_BOTTOM_MENU_TOP, 435, 271}, //CAPTURE (6)
+    {330, S21_BOTTOM_MENU_TOP, 415, 272}, //CAPTURE (6)
     {40, 210, 450, 235},                  //SetCursor DH1AKF (7)
-    {430, 240, 479, 271},                 //Auto (8)
+    {415, S21_BOTTOM_MENU_TOP, 480, 272},                 //Auto (8)
     {0, 90, 50, 170},                     //    < (9)
     {430, 90, 479, 170},                  //   > (10)
 };
@@ -128,13 +119,8 @@ void TRACK_Beep(int duration)
 
     if (trackbeep == 0)
     {
-        trackbeep = 1;
-        AUDIO1 = 1;
-        UB_TIMER2_Init_FRQ(880);
-        UB_TIMER2_Start();
-        Sleep(100);
-        AUDIO1 = 0;
-        // UB_TIMER2_Stop();
+        trackbeep = 1; // the same click as every other button
+        UI_Click();
     }
 
     if (duration == 1)
@@ -143,28 +129,23 @@ void TRACK_Beep(int duration)
 
 static void DrawAutoText(void)
 {
-    static const char *atxt = "  Auto  ";
-    if (0 == autofast)
-        FONT_Print(FONT_FRAN, TextColor, BackGrColor, 435, trackMenus[8][BUTTON_TOP] + 10, atxt);
-    else
-        FONT_Print(FONT_FRAN, TextColor, LCD_MakeRGB(0, 128, 0), 435, trackMenus[8][BUTTON_TOP] + 10, atxt); //green background
+    UI_AreaButton(trackMenus[8], "AUTO", autofast ? UI_PRIMARY : UI_NORMAL);
 }
 
 //imgbtn_home
 static void TRACK_DrawFootText(void)
 {
-    LCD_DrawBitmap(LCD_MakePoint(trackMenus[0][BUTTON_LEFT], trackMenus[0][BUTTON_TOP]), imgbtn_home1, imgbtn_home1_size);
-    LCD_DrawBitmap(LCD_MakePoint(trackMenus[1][BUTTON_LEFT], trackMenus[1][BUTTON_TOP]), imgbtn_scan, imgbtn_scan_size);
-    LCD_DrawBitmap(LCD_MakePoint(trackMenus[2][BUTTON_LEFT], trackMenus[2][BUTTON_TOP]), imgbtn_zoomout, imgbtn_zoomout_size);
-    LCD_DrawBitmap(LCD_MakePoint(trackMenus[3][BUTTON_LEFT], trackMenus[3][BUTTON_TOP]), imgbtn_zoomin, imgbtn_zoomin_size);
-    LCD_DrawBitmap(LCD_MakePoint(trackMenus[4][BUTTON_LEFT], trackMenus[4][BUTTON_TOP]), imgbtn_freq, imgbtn_freq_size);
-    LCD_DrawBitmap(LCD_MakePoint(trackMenus[6][BUTTON_LEFT], trackMenus[6][BUTTON_TOP]), imgbtn_capture, imgbtn_capture_size);
+    UI_AreaButton(trackMenus[0], "EXIT", UI_NORMAL);
+    UI_AreaButton(trackMenus[1], "SCAN", UI_NORMAL);
+    UI_AreaButton(trackMenus[2], "ZOOM -", UI_NORMAL);
+    UI_AreaButton(trackMenus[3], "ZOOM +", UI_NORMAL);
+    UI_AreaButton(trackMenus[4], "FREQ", UI_NORMAL);
+    UI_AreaButton(trackMenus[6], "SNAP", UI_NORMAL);
 
     DrawAutoText();
     //Sleep(100);
 }
 
-float RawVoltage2;
 
 static void DrawMeasuredValues(void)
 {
@@ -179,9 +160,9 @@ static void DrawMeasuredValues(void)
     if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
         fstart = f1;
     else
-        fstart = f1 - 500 * BSVALUES_TRACK[span21];
+        fstart = f1 - 500 * BSVALUES[span21];
 
-    fCursor = fstart + (uint32_t)((cursorPos * BSVALUES_TRACK[span21] * 1000.f) / WWIDTH);
+    fCursor = fstart + (uint32_t)((cursorPos * BSVALUES[span21] * 1000.f) / WWIDTH);
 
     if (fCursor > CFG_GetParam(CFG_PARAM_BAND_FMAX))
         fCursor = CFG_GetParam(CFG_PARAM_BAND_FMAX);
@@ -309,18 +290,18 @@ static void Track_DrawGrid(int justGraphDraw) //
     //uint32_t pos = 130;
 
 #define VerticalStep 146
-#define VerticalX 10
+#define VerticalX 21
 
     if (0 == CFG_GetParam(CFG_PARAM_PAN_CENTER_F))
     {
         fstart = f1;
-        sprintf(buf, " graph: %.3f MHz +%s", (float)f1 / 1000000, BSSTR_TRACK[span21]);
+        sprintf(buf, " graph: %.3f MHz +%s", (float)f1 / 1000000, BSSTR[span21]);
     }
 
     else
     {
-        fstart = f1 - 500 * BSVALUES_TRACK[span21];
-        sprintf(buf, " graph: %.3f MHz +/- %s", (float)f1 / 1000000, BSSTR_TRACK_HALF[span21]);
+        fstart = f1 - 500 * BSVALUES[span21];
+        sprintf(buf, " graph: %.3f MHz +/- %s", (float)f1 / 1000000, BSSTR_HALF[span21]);
     }
     LCD_FillRect(LCD_MakePoint(40, 15), LCD_MakePoint(459, 225), BackGrColor);
     cursorVisibleS21 = 0;
@@ -344,8 +325,10 @@ static void Track_DrawGrid(int justGraphDraw) //
         }
 
         //FONT_Write(FONT_FRAN, LCD_BLACK, LCD_PURPLE, 50, 0, modstr);
-        FONT_Write(FONT_FRANBIG, TextColor, 0, 2, 107, "<");
-        FONT_Write(FONT_FRANBIG, TextColor, 0, 460, 107, ">");
+        static const UI_Button_t cur[2] = {
+            {.x = 0, .y = 96, .w = 20, .h = 60, .label = "<", .flags = UI_F_CENTER | UI_F_SMALL},
+            {.x = 456, .y = 96, .w = 24, .h = 60, .label = ">", .flags = UI_F_CENTER | UI_F_SMALL}};
+        UI_DrawButtons(cur, 2);
 
         FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 230, 0, "|S21|Gain");
         FONT_Write(FONT_FRAN, TextColor, BackGrColor, 280, 0, buf); //LCD_BLUE
@@ -371,15 +354,15 @@ static void Track_DrawGrid(int justGraphDraw) //
         if ((i % lmod) == 0 || i == WWIDTH / linediv)
         {
             //char fr[10];
-            float flabel = ((float)(fstart / 1000. + i * BSVALUES_TRACK[span21] / (WWIDTH / linediv))) / 1000.f;
+            float flabel = ((float)(fstart / 1000. + i * BSVALUES[span21] / (WWIDTH / linediv))) / 1000.f;
             if (flabel * 1000000.f > (float)(CFG_GetParam(CFG_PARAM_BAND_FMAX) + 1))
                 continue;
             if (flabel > 999.99)
-                sprintf(buf, "%.1f", ((float)(fstart / 1000. + i * BSVALUES_TRACK[span21] / (WWIDTH / linediv))) / 1000.f);
+                sprintf(buf, "%.1f", ((float)(fstart / 1000. + i * BSVALUES[span21] / (WWIDTH / linediv))) / 1000.f);
             else if (flabel > 99.99)
-                sprintf(buf, "%.2f", ((float)(fstart / 1000. + i * BSVALUES_TRACK[span21] / (WWIDTH / linediv))) / 1000.f);
+                sprintf(buf, "%.2f", ((float)(fstart / 1000. + i * BSVALUES[span21] / (WWIDTH / linediv))) / 1000.f);
             else
-                sprintf(buf, "%.3f", ((float)(fstart / 1000. + i * BSVALUES_TRACK[span21] / (WWIDTH / linediv))) / 1000.f); // WK
+                sprintf(buf, "%.3f", ((float)(fstart / 1000. + i * BSVALUES[span21] / (WWIDTH / linediv))) / 1000.f); // WK
             int w = FONT_GetStrPixelWidth(FONT_SDIGITS, buf);
             // FONT_Write(FONT_SDIGITS, LCD_WHITE, LCD_BLACK, x - w / 2, Y0 + WHEIGHT + 5, f);// WK
             FONT_Write(FONT_FRAN, TextColor, BackGrColor, x - 8 - w / 2, Y0 + WHEIGHT + 3, buf);
@@ -411,7 +394,7 @@ static void Scan21(int selector)
     if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
         fstart = f1;
     else
-        fstart = f1 - 500 * BSVALUES_TRACK[span21]; // 2;
+        fstart = f1 - 500 * BSVALUES[span21]; // 2;
 
     freq1 = fstart - 150000;
     if (freq1 < 100000)
@@ -428,7 +411,7 @@ static void Scan21(int selector)
     if (selector == 1)
         return;
 
-    deltaF = (BSVALUES_TRACK[span21] * 1000) / WWIDTH;
+    deltaF = (BSVALUES[span21] * 1000) / WWIDTH;
     nScanCount = CFG_GetParam(CFG_PARAM_PAN_NSCANS);
 
     for (i = 0; i <= WWIDTH; i++)
@@ -442,11 +425,11 @@ static void Scan21(int selector)
 
         valuesdBI[i] = inputMI / 65.f * WHEIGHT;
 
-        LCD_SetPixel(LCD_MakePoint(X0 + i, 135), LCD_BLUE); // progress line
-        LCD_SetPixel(LCD_MakePoint(X0 + i, 136), LCD_BLUE);
+        LCD_SetPixel(LCD_MakePoint(X0 + i, 152), UI_ACC); // progress line
+        LCD_SetPixel(LCD_MakePoint(X0 + i, 153), UI_ACC);
     }
 
-    FONT_Write(FONT_FRAN, LCD_RED, LCD_BLACK, 420, 0, "     ");
+    FONT_Write(FONT_FRAN, LCD_RED, BackGrColor, 420, 0, "     ");
     GEN_SetMeasurementFreq(0);
     isMeasured = 1;
 }
@@ -466,7 +449,7 @@ static void Scan21(int selector)
 //    if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
 //        fstart = f1;
 //    else
-//        fstart = f1 - 500*BSVALUES_TRACK[span]; // 2;
+//        fstart = f1 - 500*BSVALUES[span]; // 2;
 //
 //    freq1 = fstart - 150000;
 //    if (freq1 < 100000)
@@ -479,7 +462,7 @@ static void Scan21(int selector)
 //    DSP_MeasureTrack(freq1, 1, 1, 1);
 //    inputMI = DSP_MeasuredTrackValue();
 //
-//    deltaF=(BSVALUES_TRACK[span] * 1000) / WWIDTH;
+//    deltaF=(BSVALUES[span] * 1000) / WWIDTH;
 //    nScanCount = CFG_GetParam(CFG_PARAM_PAN_NSCANS);
 //
 ///*
@@ -537,7 +520,7 @@ static void Scan21(int selector)
 //            */
 //    }
 //
-//    //FONT_Write(FONT_FRAN, LCD_RED, LCD_BLACK, 420, 0, "     ");
+//    //FONT_Write(FONT_FRAN, LCD_RED, BackGrColor, 420, 0, "     ");
 //    GEN_SetMeasurementFreq(0);
 //    isMeasured = 1;
 //
@@ -667,11 +650,11 @@ static uint32_t fstart, freq1;
 static void MakeFstart(void)
 {
     f1 = CFG_GetParam(CFG_PARAM_S21_F1);
-    span21 = CFG_GetParam(CFG_PARAM_S21_SPAN);
+    span21 = SpanFromKhz(CFG_GetParam(CFG_PARAM_S21_SPAN), BS400); // kHz
     if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 0)
         fstart = f1;
     else
-        fstart = f1 - 500 * BSVALUES_TRACK[span21]; // 2;
+        fstart = f1 - 500 * BSVALUES[span21]; // 2;
 
     freq1 = fstart - 150000;
     if (freq1 < 100000)
@@ -685,12 +668,11 @@ static int touchIndex;
 void TrackTouchExecute(LCDPoint pt)
 {
 
-    touchIndex = GetTouchIndex(pt, trackMenus, trackMenu_Length);
+    touchIndex = (pt.y >= S21_BOTTOM_MENU_TOP) ? UI_AreaTouch(pt, trackMenus, trackMenu_Length) : GetTouchIndex(pt, trackMenus, trackMenu_Length);
     if (touchIndex < 9)
     { // Beep
         TRACK_Beep(1);
-        while (TOUCH_IsPressed())
-            ;
+        TOUCH_WaitRelease();
         Sleep(100);
     }
 
@@ -730,7 +712,7 @@ void TrackTouchExecute(LCDPoint pt)
         if (autofast)
             break;
 
-        FONT_Write(FONT_FRANBIG, LCD_RED, LCD_BLACK, 180, 100, "  Scanning...  ");
+        UI_Toast("Scanning...", UI_ACC);
         redrawRequired = 1;
         break;
     }
@@ -762,7 +744,7 @@ void TrackTouchExecute(LCDPoint pt)
     }
     case 6:
     { //Capture
-        LCD_FillRect((LCDPoint){0, 248}, (LCDPoint){50, 271}, BackGrColor);
+        LCD_FillRect((LCDPoint){0, S21_BOTTOM_MENU_TOP}, (LCDPoint){479, 271}, BackGrColor);
         save_snapshot();
         //Redraw
         //redrawRequired = 1;
@@ -790,7 +772,7 @@ void TrackTouchExecute(LCDPoint pt)
         if (autofast == 0)
         {
             autofast = 1;
-            sprintf(tmpBuff, "AA EU1KY-KD8CEC-DH1AKF AUTO: [%d] ", autoScanFactor);
+            sprintf(tmpBuff, "AUTO: [%d]          ", autoScanFactor);
             FONT_Write(FONT_FRAN, TextColor, BackGrColor, 0, 0, tmpBuff);
             Track_DrawGrid(2);
             cursorChangeCount = 0;
@@ -806,30 +788,6 @@ void TrackTouchExecute(LCDPoint pt)
         }
         return;
     }
-}
-
-float LinInterpolation(uint32_t frequency)
-{
-
-    int Idx = GetIndexForFreq(frequency);
-
-    uint32_t fr1 = OSL_GetCalFreqByIdx(Idx);
-
-    float valdB01 = osl_txCorr[Idx].valAtt;
-
-    if (frequency == fr1)
-        return valdB01;
-
-    uint32_t fr2 = OSL_GetCalFreqByIdx(Idx + 1);
-
-    float valdB02 = osl_txCorr[Idx + 1].valAtt;
-
-    if (valdB02 < 0.000000001f)
-        return valdB01; // reject error values
-
-    float prop = (float)(frequency - fr1) / (fr2 - fr1);
-
-    return (valdB02 - valdB01) * prop + valdB01;
 }
 
 float CalcBin107(uint32_t frequency, int iterations, float *val1, float *val2, float *val3)
@@ -857,19 +815,6 @@ float CalcBin107(uint32_t frequency, int iterations, float *val1, float *val2, f
         return -x1 + 50.f; // ?????
 }
 
-/*
-void SetMeasPointS21B(uint32_t i, int pos, LCDColor col){
-int lmod = 5;
-int k, length;
-    if(pos<Y0) pos=Y0;
-    if(pos>Y0+WHEIGHT) pos=Y0+WHEIGHT;
-
-    LCD_SetPixel(LCD_MakePoint(i+X0, pos), col);// set the new pixel(s)
-    if(FatLines){
-        LCD_SetPixel(LCD_MakePoint(i+X0, pos-1), col);// WK
-    }
-}
-*/
 
 void SetMeasPointS21(uint32_t i, int pos)
 {
@@ -915,7 +860,7 @@ static void Scan21Fast()
     int i0, i2;
     float newValue; //, newValue1,newValue2,newValue3;
 
-    deltaF = (BSVALUES_TRACK[span21] * 1000) / WWIDTH;
+    deltaF = (BSVALUES[span21] * 1000) / WWIDTH;
     nScanCount = CFG_GetParam(CFG_PARAM_PAN_NSCANS);
     CLK2_drive = 0;
     HS_SetPower(2, 0, 1); // CLK2 2mA
@@ -964,7 +909,6 @@ static void Scan21Fast()
     isMeasured = 1;
 }
 
-int lastoffset;
 
 static void Track_DrawCurve(void) // SelQu=1, if quartz measurement  SelEqu=1, if equal scales
 {
@@ -1041,11 +985,8 @@ static void save_snapshot(void)
     else
         SCREENSHOT_Save(fname);
 
-    //DrawSavedText();
-    //static const char* txt = "  Snapshot saved  ";
-    FONT_Write(FONT_FRAN, LCD_WHITE, LCD_RGB(0, 60, 0), 165, Y0 + WHEIGHT + 16 + 16, "  Snapshot saved  ");
-    TRACK_DrawFootText();
-    DrawAutoText();
+    UI_Toast("Snapshot saved", UI_GOOD);
+    Sleep(1000); // the caller redraws the window
 
     return;
 }
@@ -1053,70 +994,6 @@ static void save_snapshot(void)
 //=====================================================================
 //TRACK PROC
 //---------------------------------------------------------------------
-/*   ============= TEST =============
-int exittr;
-void raus(void){
-    exittr=1;
-}
-
-void TestFunction(void){
-float Test1, test2;
-int i,k;
-float valdB01, valdB02;
-
-    exittr=0;
-    k=0;
-    LCD_FillAll(BackGrColor);
-    osl_txCorr=(OSL_ERRCORR*)WORK_Ptr;
-    if (! OSL_IsTXCorrLoaded())
-        OSL_LoadTXCorr();
-    if(TOUCH_IsPressed());
-    while (exittr==0){
-        for(i=0;i<6;i++){
-            valdB01=osl_txCorr[k].val0;
-            valdB02=osl_txCorr[k].valAtt;
-            FONT_Print(FONT_FRAN, TextColor, BackGrColor, 20, 25*i, "t1: %g t2: %g",
-               valdB01, valdB02);
-               k++;
-        }
-
-        Sleep(5000);
-        if(k>18) exittr=1;
-    }
-
-}
-
-#define M_BGCOLOR LCD_RGB(0,0,64)    //Menu item background color
-#define M_FGCOLOR LCD_RGB(255,255,0) //Menu item foreground color
-#define COL1 10  //Column 1 x coordinate
-TEXTBOX_CTX_t SWRT;
-void Track_Proc1(void);
-
-static const TEXTBOX_t tb_menut1[] = {
-    (TEXTBOX_t){.x0 = COL1, .y0 = 10, .text =  " Exit ", .font = FONT_FRANBIG,.width = 200, .height = 34, .center = 1,
-                 .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = raus , .cbparam = 1, .next = (void*)&tb_menut1[1] },
-    (TEXTBOX_t){.x0 = COL1, .y0 = 60, .text =  " Continue ", .font = FONT_FRANBIG,.width = 200, .height = 34, .center = 1,
-                 .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = Track_Proc1, .cbparam = 1, .next = (void*)&tb_menut1[2] },
-    (TEXTBOX_t){.x0 = COL1, .y0 = 110, .text =    " Test  ", .font = FONT_FRANBIG,.width = 200, .height = 34, .center = 1,
-                 .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cb = TestFunction , .cbparam = 1, .next = NULL },
-};
-
-void Track_Proc(void){
-    exittr=0;
-    LCD_FillAll(BackGrColor);
-    TEXTBOX_InitContext(&SWRT);// double using
-    TEXTBOX_Append(&SWRT, (TEXTBOX_t*)tb_menut1);
-    TEXTBOX_DrawContext(&SWRT);
-    while(exittr==0){
-        if (TEXTBOX_HitTest(&SWRT))
-        {
-            if(exittr==1) break;
-        };
-    }
-}
-
-void Track_Proc1(void)
-*/
 
 void Track_Proc(void) // ==================== S21 screen ====================================
 {
@@ -1127,7 +1004,7 @@ void Track_Proc(void) // ==================== S21 screen =======================
     redrawRequired = exitScan = 0;
     IsInverted = false;
     //allocate memory
-    valuesmI = (float *)SDRH_malloc(sizeof(float) * (WWIDTH + 20));
+    valuesmI = (float *)malloc(sizeof(float) * (WWIDTH + 20));
     //valuesdBI = (float *)malloc(sizeof(float) * (WWIDTH + 20));
     activeLayerS21 = 1;
     BSP_LCD_SelectLayer(activeLayerS21);
@@ -1139,11 +1016,7 @@ void Track_Proc(void) // ==================== S21 screen =======================
         cursorPos = 0;
     SetColours();
     LCD_FillAll(BackGrColor);
-    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 0, 0, "AA EU1KY-KD8CEC-DH1AKF ");
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 230, 100, "|S21|Gain");
-    Sleep(1000);
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     //Load Calibration
     if (!OSL_IsTXCorrLoaded())
     {
@@ -1153,7 +1026,12 @@ void Track_Proc(void) // ==================== S21 screen =======================
 #endif
     }
     if (!OSL_IsTXCorrLoaded())
-        CRASH("No S21TX file");
+    { // no S21 calibration: warn and go back to the main menu instead of halting
+        WARNING_HOME("No S21 calibration file!", "Please run the S21 (TX) calibration first.");
+        free(valuesmI);
+        valuesmI = 0;
+        return;
+    }
     osl_txCorr = (OSL_ERRCORR *)WORK_Ptr;
 
     //Load saved frequency and span values from config file
@@ -1171,7 +1049,7 @@ void Track_Proc(void) // ==================== S21 screen =======================
     CFG_Flush();
 
     MakeFstart();
-    span21 = CFG_GetParam(CFG_PARAM_S21_SPAN);
+    span21 = SpanFromKhz(CFG_GetParam(CFG_PARAM_S21_SPAN), BS400); // kHz
     autoScanFactor = CFG_GetParam(CFG_PARAM_S21_AUTOSPEED);
 
     Track_DrawGrid(0);
@@ -1208,11 +1086,11 @@ void Track_Proc(void) // ==================== S21 screen =======================
         {
             fxs = CFG_GetParam(CFG_PARAM_S21_F1);
             fxkHzs = fxs / 1000;
-            if (PanFreqWindow(&fxkHzs, (BANDSPAN *)&span21))
+            if (PanFreqWindow(&fxkHzs, &span21, false))
             {
                 f1 = fxkHzs * 1000;
                 CFG_SetParam(CFG_PARAM_S21_F1, f1);
-                CFG_SetParam(CFG_PARAM_S21_SPAN, span21);
+                CFG_SetParam(CFG_PARAM_S21_SPAN, BSVALUES[span21]); // kHz
                 CFG_Flush();
                 MakeFstart(); // and span
                 isMeasured = 0;
@@ -1248,7 +1126,8 @@ void Track_Proc(void) // ==================== S21 screen =======================
         LCD_ShowActiveLayerOnly();
     }                   //end of for(;;)
     GEN_SetClk2Freq(0); // CLK2 off
+    Sleep(120);         // the EXIT click (110 ms) plays to its end
     //Release Memory
-    SDRH_free(valuesmI);
+    free(valuesmI);
     isMeasured = 0;
 }

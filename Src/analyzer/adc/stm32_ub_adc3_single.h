@@ -70,8 +70,6 @@ typedef struct {
 // Globale Funktionen
 //--------------------------------------------------------------
 void UB_ADC3_SINGLE_Init(void);
-uint16_t UB_ADC3_SINGLE_Start(ADC3s_NAME_t adc_name);//*** WK ***
-int16_t UB_ADC3_SINGLE_Poll(ADC3s_NAME_t adc_name);// *** WK ***
 
 uint16_t UB_ADC3_SINGLE_Read(ADC3s_NAME_t adc_name);
 uint16_t UB_ADC3_SINGLE_Read_MW(ADC3s_NAME_t adc_name);

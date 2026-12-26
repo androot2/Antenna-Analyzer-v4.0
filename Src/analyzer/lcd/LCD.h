@@ -93,12 +93,10 @@ extern "C"
     void LCD_BacklightOn(void);
 
     ///Turn off LCD backlight
-    void LCD_BacklightOff(void);
 
     ///Invert color of display pixel
     void LCD_InvertPixel(LCDPoint p);
 
-    void LCD_InvertRect(LCDPoint p1, LCDPoint p2);
 
     LCDColor LCD_ReadPixel(LCDPoint p);
 
@@ -106,13 +104,54 @@ extern "C"
 
     uint16_t LCD_GetHeight(void);
 
+    ///Present everything drawn so far and wait until it is on screen
     void LCD_WaitForRedraw(void);
 
     uint32_t LCD_IsOff(void);
+    uint32_t LCD_GetFrontBuffer(void);
+    uint32_t LCD_GetFlipCount(void);
 
     void LCD_DrawBitmap(LCDPoint origin, const uint8_t *bmpData, uint32_t bmpDataSize);
 
+    ///Legacy name, same as LCD_Present()
     void LCD_ShowActiveLayerOnly(void);
+
+    // ---- Double buffering --------------------------------------------------
+    // All drawing goes to a hidden buffer. It becomes visible (tear-free, at
+    // vertical blank) either automatically, shortly after a burst of drawing
+    // is over, or explicitly:
+
+    ///Show what has been drawn so far at the next vertical blank (non-blocking;
+    ///the next drawing call waits for the flip if it is still pending)
+    void LCD_Present(void);
+
+    ///Suppress automatic presentation until LCD_EndFrame(), so a frame that is
+    ///drawn in several steps is never shown half finished. Nestable.
+    void LCD_BeginFrame(void);
+
+    ///End of the frame started with LCD_BeginFrame(): presents it
+    void LCD_EndFrame(void);
+
+    ///Direct frame buffer access (physical coordinates, ARGB8888, pitch 480)
+    ///for low level code. Every LCD_BeginRaw() needs one LCD_EndRaw() with the
+    ///physical rectangle that was modified (x2 < x1 when nothing was written).
+    uint32_t *LCD_BeginRaw(void);
+    void LCD_EndRaw(int x1, int y1, int x2, int y2);
+    ///Like LCD_EndRaw, but the region is not copied to the other buffer after
+    ///the flip: for regions redrawn completely in every frame (see LCD.c)
+    void LCD_EndRawNoCopy(int x1, int y1, int x2, int y2);
+
+    ///DMA2D for modules that move pixels themselves (all transfers ARGB8888 in)
+    ///Start copying w x h pixels (pitches in pixels); returns at once
+    void LCD_DMA2D_CopyStart(const uint32_t *src, uint32_t *dst, int w, int h, int srcPitch, int dstPitch);
+    ///Wait for the running transfer
+    void LCD_DMA2D_Wait(void);
+    ///Convert n pixels to RGB565 into dst (waits; dst cache lines are invalidated,
+    ///so dst must not share 32-byte lines with other data)
+    void LCD_DMA2D_ToRGB565(const uint32_t *src, uint16_t *dst, int n);
+
+    ///Address of the buffer currently drawn into (used by the ST BSP)
+    uint32_t LCD_GetDrawBuffer(void);
 
     // Functions that store and recover window bitmaps
     // to be used in temporary windows and pop-ups

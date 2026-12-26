@@ -12,8 +12,7 @@
 #include <stdbool.h>
 #include "panvswr2.h"
 
-bool PanFreqWindow(uint32_t *pFkhz, BANDSPAN *pBs);
-void MultiSWR_Proc(void);
-void GetBS(uint32_t);
+/// autoSpan: a frequency change sets the span to about f/3 (until << >> or a band key)
+bool PanFreqWindow(uint32_t *pFkhz, BANDSPAN *pBs, bool autoSpan);
 
 #endif

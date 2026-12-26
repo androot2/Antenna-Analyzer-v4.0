@@ -51,7 +51,6 @@ extern void CAMERA_IO_Write(uint8_t addr, uint8_t reg, uint8_t value);
 extern uint8_t CAMERA_IO_Read(uint8_t addr, uint8_t reg);
 extern void CAMERA_Delay(uint32_t delay);
 extern void CAMERA_IO_WriteBulk(uint8_t addr, uint8_t reg, uint8_t *values, uint16_t nvalues);
-extern void Sleep(uint32_t);
 
 //=================================================
 //User Implemention function
@@ -132,14 +131,6 @@ void HS_AllClockDown()
 	for (int i = 0; i < 7; i++)
 	{
 		reg_ClkControl[i] |= (HS_CLK_DOWN << 7);
-		SI5351_HS_Write(16 + i, reg_ClkControl[i]); // Disable output during the following register settings
-	}
-}
-void HS_AllClockUp()
-{
-	for (int i = 0; i < 7; i++)
-	{
-		reg_ClkControl[i] &= ~(HS_CLK_DOWN << 7);
 		SI5351_HS_Write(16 + i, reg_ClkControl[i]); // Disable output during the following register settings
 	}
 }
@@ -363,16 +354,6 @@ void HS_ApplyPLLParam(uint8_t usePLL, unsigned long MSN_P1, unsigned long MSN_P2
 	SI5351_HS_WriteN(usePLL == HS_PLLA ? 26 : 34, 8, PllAClockValues);
 
 	SI5351_HS_Write(177, 32); // This resets PLL A
-}
-
-//High Speed Controlled by P2, Small Range (size of P3) because using just P2
-void HS_SetPLLP2(uint8_t usePLL, unsigned long P2, unsigned long P3) //Shift PLLA Frequency by P2
-{
-	PllAClockValues[0] = ((P3 & 983040) >> 12) | ((P2 & 983040) >> 16); //P3 is zero, P2 MSB 3bit
-	PllAClockValues[1] = (P2 & 65280) >> 8;								//P2[15:8]
-	PllAClockValues[2] = P2 & 255;										//P2[7:0]
-
-	SI5351_HS_WriteN(usePLL == HS_PLLA ? 31 : 39, 3, PllAClockValues);
 }
 
 //Full Range Controlled (speed = HS_SetPLLP2 * 1.8) using P1, P2

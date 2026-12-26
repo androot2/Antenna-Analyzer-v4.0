@@ -90,7 +90,6 @@ void HS_SI5351_Init(unsigned hs_xtal_freq, uint8_t hs_xtal_pf);
 //Clock Port Control (CLK0 .. CLK7)
 void HS_SetClockUp(uint8_t clkNum, uint8_t isEnabled, uint8_t isApply);
 void HS_AllClockDown();
-void HS_AllClockUp();
 void HS_SetClockEnabled(uint8_t clkNum, uint8_t isEnabled, uint8_t isApply);
 void HS_SetPower(uint8_t clkNum, uint8_t txPower, uint8_t isApply);
 void HS_SetPLL(uint8_t clkNum, uint8_t usePLLIndex, uint8_t isApply); ///don't use, use HS_Bind...
@@ -103,7 +102,6 @@ void HS_BindCLKToPLL(uint8_t clkNum, uint8_t usePLL, unsigned long targetFrequen
 
 //-------------------------------------------------
 //High Speed Frequency Control by P1, P2
-void HS_SetPLLP2(uint8_t usePLL, unsigned long P2, unsigned long P3);                     //Shift PLLA Frequency by P2
 void HS_SetPLLP1P2(uint8_t usePLL, unsigned long P1, unsigned long P2, unsigned long P3); //Shift PLLA Frequency by P2
 
 //Utils

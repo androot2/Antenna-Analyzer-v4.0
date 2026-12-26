@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "lcd.h"
+#include "ui.h"
 #include "font.h"
 #include "touch.h"
 #include "ff.h"
@@ -12,6 +13,7 @@
 #include "si5351.h"
 #include "dsp.h"
 #include "mainwnd.h"
+#include "measurement.h"
 #include "aauart.h"
 #include "custom_spi2.h"
 #include "gen.h"
@@ -27,6 +29,7 @@
 
 #include "gpio_control.h"
 #include "shell.h"
+#include "net.h"
 
 static void SystemClock_Config(void);
 static void CPU_CACHE_Enable(void);
@@ -41,6 +44,8 @@ uint8_t NotSleepMode = 0;
 
 void Sleep(uint32_t nms)
 {
+    NET_Poll(); // Ethernet screen view (does nothing while disabled)
+
     if (CFG_PROTO_NANOVNA == CFG_GetParam(CFG_PARAM_SEREMUL))
     { // NanoVNA protocol runs in any window
         shell_rx_proc();
@@ -62,6 +67,19 @@ void Sleep(uint32_t nms)
     if (nms == 1)
     {
         HAL_Delay(1);
+        return;
+    }
+
+    if (NET_IsActive())
+    { // Ethernet needs polling: wake up every 1 ms instead of sleeping through
+        uint32_t t0 = HAL_GetTick();
+        while (HAL_GetTick() - t0 < nms)
+        {
+            __WFI();
+            NET_Poll();
+            if (CFG_PROTO_NANOVNA == CFG_GetParam(CFG_PARAM_SEREMUL))
+                shell_rx_proc();
+        }
         return;
     }
 
@@ -107,10 +125,24 @@ int main(void)
     MPU_Config();
     CPU_CACHE_Enable();
     HAL_Init();
+    BSP_SDRAM_Init();
+    // FMC bank 1 (NOR, 0x60000000) is enabled after reset and not used here. A
+    // speculative CPU read from it blocks the FMC, so the LTDC gets no data from
+    // SDRAM in time and the picture jumps (see ST AN4861).
+    FMC_Bank1->BTCR[0] = 0x000030D2; // reset value with MBKEN = 0
+    __DSB();
     SystemClock_Config();
     setvbuf(stdout, NULL, _IONBF, 0); // disable buffering on stdout
     BSP_LED_Init(LED1);
     LCD_Init();
+
+#ifndef _DEBUG_UART
+    if (ShowLogo() == -1)                                               // no logo.bmp or logo.png file found:
+    {
+        LCD_DrawBitmap(LCD_MakePoint((480-240)/2, 80), logo_bmp, logo_bmp_size); // show original logo
+    	LCD_DrawBitmap(LCD_MakePoint(0, 220), logo_bmp2, logo_bmp2_size);
+    }
+#endif
 
     InitTimer2_4_5(); // WK
     ADC3_Init();      // WK
@@ -126,10 +158,10 @@ int main(void)
     AUDIO1 = 0;
     //Mount SD card
     if (FATFS_LinkDriver(&SD_Driver, SDPath) != 0)
-        CRASH("FATFS_LinkDriver failed");
-    if (f_mount(&SDFatFs, (TCHAR const *)SDPath, 0) != FR_OK)
-        CRASH("f_mount failed");
-    CFG_Init(); //Load configuration
+        WARNING("SD card driver error", "The SD card cannot be used.\nSettings will not be loaded or saved.");
+    else if (f_mount(&SDFatFs, (TCHAR const *)SDPath, 0) != FR_OK)
+        WARNING("SD card error", "The SD card cannot be mounted.\nSettings will not be loaded or saved.");
+    CFG_Init(); //Load configuration (warns if there is no SD card)
     if (CFG_GetParam(CFG_PARAM_ORIENTATION) != 0)
         LCD_Set_Orientation(1); //   *** DH1AKF 07.10.2020
     CFG_Flush();
@@ -146,10 +178,6 @@ int main(void)
 
     shell_init("ch"); // Initialize shell with ChibiOS-like command prompt (for NanoVNA protocol)
 
-#ifndef _DEBUG_UART
-    if (ShowLogo() == -1)                                               // no logo.bmp or logo.png file found:
-        LCD_DrawBitmap(LCD_MakePoint(90, 24), logo_bmp, logo_bmp_size); // show original logo
-#endif
     int WaitTime = 10 * CFG_GetParam(CFG_PARAM_ShowLogoTime); // to show logo n seconds or until touch
     while (--WaitTime >= 0)
     { // 0 causes immediate break
@@ -158,8 +186,6 @@ int main(void)
             break;
     }
 
-    //TODO : Remove comment before Release / by KD8CEC
-    //Sleep (3000);
     autosleep_timer = CFG_GetParam(CFG_PARAM_LOWPWR_TIME);
     if (autosleep_timer != 0 && autosleep_timer < 10000)
     {
@@ -215,6 +241,16 @@ void HAL_Delay(__IO uint32_t Delay)
             Delay--;
         }
     }
+}
+
+int _write(int file, char *ptr, int len)
+{
+    for(int i = 0; i < len; i++)
+    {
+        ITM_SendChar(*ptr++);
+    }
+
+    return len;
 }
 
 /**
@@ -359,8 +395,80 @@ void CRASH(const char *text)
         BSP_LCD_DisplayOn();
     FONT_Write(FONT_FRAN, LCD_RED, LCD_BLACK, 0, 0, text);
     FONT_Write(FONT_FRAN, LCD_RED, LCD_BLACK, 0, 14, "SYSTEM HALTED ");
+    LCD_WaitForRedraw(); // show it even inside LCD_BeginFrame()
     for (;;)
         ;
+}
+
+//==============================================================================
+//                       Non-fatal error messages
+//==============================================================================
+// Draws text line by line ('\n' separated), returns the y below the last line
+static int warn_text(int x, int y, LCDColor fg, const char *text)
+{
+    while (text && *text)
+    {
+        const char *nl = strchr(text, '\n');
+        int n = nl ? (int)(nl - text) : (int)strlen(text);
+        FONT_Write_N(FONT_FRAN, fg, 0, x, y, text, n);
+        y += FONT_GetHeight(FONT_FRAN) + 4;
+        text = nl ? nl + 1 : 0;
+    }
+    return y;
+}
+
+// Waits for a tap (press and release) inside the given rectangle
+static void warn_wait_tap(int x1, int y1, int x2, int y2)
+{
+    LCDPoint p;
+    while (TOUCH_IsPressed())
+        Sleep(10);
+    for (;;)
+    {
+        if (TOUCH_Poll(&p) && p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2)
+        {
+            UI_Click(); // like every other button
+            break;
+        }
+        Sleep(20);
+    }
+    while (TOUCH_IsPressed())
+        Sleep(10);
+}
+
+void WARNING(const char *title, const char *text)
+{
+    if (LCD_IsOff())
+        LCD_BacklightOn();
+    uint8_t *saved = LCD_Push(); // NULL if the stack is full: no restore then
+
+    const UI_Button_t ok = {.x = 170, .y = 182, .w = 140, .h = 44, .label = "OK", .style = UI_PRIMARY, .flags = UI_F_CENTER};
+    UI_Box(24, 36, 432, 200, UI_BG, UI_ACC, 2);
+    UI_Text(FONT_FRANBIG, 44, 46, title, UI_WARN);
+    warn_text(44, 92, UI_TXT, text);
+    UI_DrawButton(&ok, 0);
+    LCD_Present();
+
+    warn_wait_tap(ok.x - 10, ok.y - 10, ok.x + ok.w + 10, ok.y + ok.h + 10);
+
+    if (saved)
+        LCD_Pop();
+    LCD_Present();
+}
+
+void WARNING_HOME(const char *title, const char *text)
+{
+    if (LCD_IsOff())
+        LCD_BacklightOn();
+    const UI_Button_t back = {.x = 130, .y = 206, .w = 220, .h = 48, .label = "EXIT", .flags = UI_F_CENTER};
+    LCD_FillAll(UI_BG);
+    UI_Card(UI_M, 24, UI_W - 2 * UI_M, 166, 0);
+    UI_Text(FONT_FRANBIG, 30, 36, title, UI_WARN);
+    warn_text(30, 86, UI_TXT, text);
+    UI_DrawButton(&back, 0);
+    LCD_Present();
+
+    warn_wait_tap(back.x, back.y - 10, back.x + back.w, 271);
 }
 
 #ifdef USE_FULL_ASSERT

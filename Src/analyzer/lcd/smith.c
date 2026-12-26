@@ -183,11 +183,6 @@ void SMITH_DrawLabels(LCDColor color, LCDColor bgcolor, uint32_t flags)
     }
 }
 
-void SMITH_ResetStartPoint(void)
-{
-    lastxoffset = INT_MAX;
-}
-
 void SMITH_DrawG(int index, float complex G, LCDColor color)
 {
     if (cabsf(G) > 1.0f)

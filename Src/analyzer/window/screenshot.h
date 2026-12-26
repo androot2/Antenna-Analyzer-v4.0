@@ -14,8 +14,8 @@ void SCREENSHOT_Show(const char *fname);
 char *SCREENSHOT_SelectFileName(void);
 int16_t SCREENSHOT_SelectFileNames(int k);
 void SCREENSHOT_DeleteOldest(void);
-void SCREENSHOT_Save(const char *fname);
-void SCREENSHOT_SavePNG(const char *fname);
+int SCREENSHOT_Save(const char *fname);    // 0 = saved, -1 = error (warning shown)
+int SCREENSHOT_SavePNG(const char *fname); // 0 = saved, -1 = error (warning shown)
 void SCREENSHOT_ShowPicture(uint16_t Pointer1);
 void SCREENSHOT_DeleteFile(uint16_t Pointer1);
 void Date_Time_Stamp(void);

@@ -50,7 +50,6 @@ unsigned char bcd_to_decimal(unsigned char d);
 unsigned char decimal_to_bcd(unsigned char d);
 unsigned char DS3231_Read(unsigned char address);
 void DS3231_Write(unsigned char address, unsigned char value);
-void DS3231_init();
 void getTime(uint32_t *rtctime, unsigned char *second, short *AMPM, short hour_format);
 void getDate(uint32_t *date);
 void setTime(uint32_t timeSet, unsigned char sSet, short am_pm_state, short hour_format);

@@ -8,4 +8,3 @@
 //#include "example_bmp.h"
 #include "logo.h"
 #include "mainimg.h"
-#include "imgbuttons.h"

@@ -3,10 +3,24 @@
  *   kuchura@gmail.com
  *
  *   This code can be used on terms of WTFPL Version 2 (http://www.wtfpl.net/).
+ *
+ *   Refactored I/Q (fs/4) version:
+ *    - the SAI receiver is restarted before every block, so each block starts at
+ *      a frame boundary (slot 0 = left): no stale FIFO data, no L/R swap;
+ *      a block with an SAI overrun is discarded and acquired again
+ *    - V/I are averaged as vectors (sum V*conj(I)) with robust (median/MAD)
+ *      rejection of outlier blocks; no phase wrap problems, no retry loops
+ *    - single-bin DFT at fs/4 needs no multiplications
+ *    - the three DSP_Measure* variants share one acquisition / finish path
+ *
+ *   NOTE: the absolute phase of the IF versus the sampling clock does not matter:
+ *   Z is computed from |V|/|I| and arg(I) - arg(V) of the SAME block, so a common
+ *   phase offset (generator, block start, clock offset) cancels.
  */
 
 #include <string.h>
 #include <math.h>
+#include <float.h>
 #include <limits.h>
 #include <complex.h>
 #include "stm32f7xx_hal.h"
@@ -21,649 +35,611 @@
 #include "crash.h"
 #include "si5351.h"
 #include "si5351_hs.h"
+#include "sound.h"
 
-//Measuring bridge parameters
+//==============================================================================
+//                              Configuration
+//==============================================================================
+// 1: restart the SAI receiver before each block (see header comment).
+// Set to 0 if audio input stops working with your BSP configuration.
+#ifndef DSP_SAI_RESYNC
+#define DSP_SAI_RESYNC 1
+#endif
+
+// How many times a block with an SAI overrun is acquired again
+#define DSP_SAMPLE_RETRIES 4
+
+// 1: fill dbg_phase / dbg_delta (absolute phase of V between blocks)
+#ifndef DSP_DEBUG
+#define DSP_DEBUG 0
+#endif
+
+// Measuring bridge parameters
 //#define Rmeas 5.1f : moved to configuration variable
 //#define RmeasAdd 200.0f : moved to configuration variable
 //#define Rload 51.0f : moved to configuration variable
-
 #define Rtotal (RmeasAdd + Rmeas + Rload)
 #define DSP_Z0 50.0f
 
-//Maximum number of measurements to average
+// Maximum number of measurements to average
 #define MAXNMEAS 20
 
-extern void Sleep(uint32_t);
+#define IQ_FREQ 12000.0f
+
+extern SAI_HandleTypeDef haudio_in_sai;
 void GEN_SetTXFreq(uint32_t fhz);
 
 static float Rmeas = 5.1f;
 static float RmeasAdd = 200.0f;
 static float Rload = 51.0f;
 
-static float mag_v_buf[MAXNMEAS];
-static float mag_i_buf[MAXNMEAS];
-static float phdif_buf[MAXNMEAS];
 
-float windowfunc[NSAMPLES];
-float rfft_input[NSAMPLES];
-float rfft_output[NSAMPLES];
-const float complex *prfft = (float complex *)rfft_output;
-int16_t audioBuf[(NSAMPLES + NDUMMY) * 2];
+int16_t audioBuf[(NSAMPLES_MAX + NDUMMY) * 2];
+static uint32_t s_nsamp = NSAMPLES; // frames in the last block in audioBuf
+static uint8_t s_hann;              // window of the last block: 0 rectangular, 1 Hann
+static float s_win[NSAMPLES_MAX];   // Hann window for s_win_n frames
+static uint32_t s_win_n;
 
-//Measurement results
-static float complex magphase_v = 0.1f + 0.fi; //Measured magnitude and phase for V channel
-static float complex magphase_i = 0.1f + 0.fi; //Measured magnitude and phase for I channel
-static float magmv_v = 1.;                     //Measured magnitude in millivolts for V channel
-static float magmv_i = 1.;                     //Measured magnitude in millivolts for I channel
-static float magdif = 1.f;                     //Measured magnitude ratio
-static float magdifdb = 0.f;                   //Measured magnitude ratio in dB
-static float phdif = 0.f;                      //Measured phase difference in radians
-static float phdifdeg = 0.f;                   //Measured phase difference in degrees
+// Measurement results
+static float magmv_v = 1.;                     // Measured magnitude in millivolts for V channel
+static float magmv_i = 1.;                     // Measured magnitude in millivolts for I channel
+static float magdif = 1.f;                     // Measured magnitude ratio
+static float magdifdb = 0.f;                   // Measured magnitude ratio in dB
+static float phdif = 0.f;                      // Measured phase difference in radians
+static float phdifdeg = 0.f;                   // Measured phase difference in degrees
 static DSP_RX mZ = DSP_Z0 + 0.0fi;
 
 static float DSP_CalcR(void);
 float DSP_CalcX(void);
 
-//Ensure f is nonzero (to be safely used as denominator)
+// Debug / diagnostic values (watch them in the debugger)
+#if DSP_DEBUG
+volatile float dbg_phase;
+volatile float dbg_delta;
+#endif
+volatile uint32_t dbg_overruns; // blocks discarded because of an SAI overrun
+volatile uint32_t dbg_rejected; // blocks rejected as outliers (cumulative)
+volatile uint32_t dbg_blocks;   // blocks acquired (cumulative)
+volatile float dbg_spread;      // rms spread of the per-block V/I ratio, relative to |V/I| (needs >= 2 blocks)
+volatile float dbg_phsd;        // rms spread of the per-block phase, degrees (needs >= 2 blocks)
+volatile int16_t dbg_min[2], dbg_max[2]; // codec input range since dbg_start(), [0] I, [1] V channel
+
+// New measurement: input range from here on, spread unknown until 2 blocks
+static void dbg_start(void)
+{
+    dbg_min[0] = dbg_min[1] = INT16_MAX;
+    dbg_max[0] = dbg_max[1] = INT16_MIN;
+    dbg_spread = dbg_phsd = NAN;
+}
+
+// Ensure f is nonzero (to be safely used as denominator)
 static float _nonz(float f)
 {
     if (0.f == f || -0.f == f)
-        return 1e-30; //Small, but much larger than __FLT_MIN__ to avoid INF result
+        return 1e-30; // Small, but much larger than __FLT_MIN__ to avoid INF result
     return f;
 }
 
-/*
-//Goertzel_2  +++++++++++++ TEST ++++++++++++++++++
-
-float sine, cosine, selstartGoertzel=0;
-
-void startGoertzel(void){
-    int m=107;//10031*(NSAMPLES)/48000+.5;
-    sine = sin((2.0 * M_PI * (float) m) / (float) (NSAMPLES));
-    cosine = cos((2.0 * M_PI * (float) m) / (float) (NSAMPLES));
+//==============================================================================
+//                          Acquisition and demodulation
+//==============================================================================
+// IQ block length from Config / Measure (96, 192, 384 or 768 frames at 48 kHz)
+uint32_t DSP_NSamples(void)
+{
+    uint32_t n = CFG_GetParam(CFG_PARAM_IQ_NSAMPLES);
+    if (n < 16 || n > NSAMPLES_MAX)
+        n = NSAMPLES;
+    return n;
 }
 
-float goertzel(int NumSamples, float* data) //, float* realresult, float* imagresult)
+// Single-bin DFT at fs/4 over the s_nsamp stereo frames of one channel.
+// Only whole periods of fs/4 (4 frames) are used.
+// Reference: cos = {1, 0, -1, 0}, sin = {0, 1, 0, -1}  ->  adds / subtracts only.
+// Same scaling as before: a tone A*cos(wn + phi) gives A*exp(-j*phi).
+static float complex DSP_IQ(int channel)
 {
-    int     k,i;
-    float   q0,q1,q2,magnitude,real,imag;
+    const int16_t *p = &audioBuf[NDUMMY + channel];
+    int32_t i_acc = 0;
+    int32_t q_acc = 0;
 
-    float   scalingFactor = NumSamples / 2.0;
-    if(selstartGoertzel==0){
-        startGoertzel();
-    }
+#if DSP_DEBUG
+ debug values
+    volatile int16_t debug_min = 32767;
+    volatile int16_t debug_max = -32768;
 
-    q0=0;
-    q1=0;
-    q2=0;
-
-    for(i=0; i<NumSamples; i++)
+    for(uint32_t i = 0; i < s_nsamp; i+=2)
     {
-        q0 = 2.0 * cosine * q1 - q2 + data[i];
-        q2 = q1;
-        q1 = q0;
+        if(p[i] < debug_min) debug_min = p[i];
+        if(p[i] > debug_max) debug_max = p[i];
+    }
+#endif
+
+    const uint32_t nuse = s_nsamp & ~3u;
+    if (s_hann)
+    { // Hann window: much lower side lobes (better rejection of strong signals
+      // near the IF), noise bandwidth 1.5 times wider. Coherent gain 0.5 is
+      // compensated, so the amplitude is the same as without the window.
+        const float *w = s_win;
+        float fi = 0.0f, fq = 0.0f;
+        for (uint32_t n = 0; n < nuse; n += 4)
+        {
+            fi += w[0] * p[0] - w[2] * p[4];
+            fq += w[1] * p[2] - w[3] * p[6];
+            p += 8;
+            w += 4;
+        }
+        const float sc = 4.0f / (float)nuse;
+        return (fi * sc) + (fq * sc) * I;
+    }
+    for (uint32_t n = 0; n < nuse; n += 4)
+    {
+        i_acc += (int32_t)p[0] - (int32_t)p[4]; // samples n and n+2   (cos = +1, -1)
+        q_acc += (int32_t)p[2] - (int32_t)p[6]; // samples n+1 and n+3 (sin = +1, -1)
+        p += 8;                                 // interleaved stereo: 2 words per sample
     }
 
-    // calculate the real and imaginary results
-    // scaling appropriately
-    real = (q1 * cosine - q2) / scalingFactor;
-    imag = (q1 * sine) / scalingFactor;
-
-    magnitude = sqrtf(real*real + imag*imag);
-    //realresult=real;
-    // *imagresult=imag;
-    //phase = atan(imag/real)
-    return magnitude;
+    const float scale = 2.0f / (float)nuse;
+    return ((float)i_acc * scale) + ((float)q_acc * scale) * I;
 }
 
-*/
-
-static float complex DSP_FFT(int channel)
+// Audio input failed: measure silence (zeros) instead of halting, tell the user once
+static void sample_failed(HAL_StatusTypeDef res, int16_t *buf, uint32_t frames)
 {
-    float magnitude, phase;
-    uint32_t i;
-    arm_rfft_fast_instance_f32 S;
-
-    int16_t *pBuf = &audioBuf[NDUMMY + (channel != 0)];
-    for (i = 0; i < NSAMPLES; i++)
+    static uint8_t warned = 0;
+    memset(buf, 0, frames * 2 * sizeof(int16_t));
+    if (!warned)
     {
-        rfft_input[i] = (float)*pBuf * windowfunc[i];
-        pBuf += 2;
+        warned = 1;
+        WARNINGF("Audio input error", "Reading the audio codec failed (error %d).\n"
+                                      "Measured values are not valid.\n"
+                                      "Restart the analyzer.", (int)res);
     }
+}
 
-    arm_rfft_fast_init_f32(&S, NSAMPLES);
-    arm_rfft_fast_f32(&S, rfft_input, rfft_output, 0);
+// Reads (DSP_NSamples() + NDUMMY) stereo frames from the codec.
+void DSP_Sample(void)
+{
+    s_nsamp = DSP_NSamples();
+    s_hann = CFG_GetParam(CFG_PARAM_IQ_WINDOW) == 1;
+    const uint32_t nuse = s_nsamp & ~3u;
+    if (s_hann && s_win_n != nuse)
+    { // periodic Hann over the samples used: sum = nuse / 2, sum * (-1)^n = 0
+        for (uint32_t n = 0; n < nuse; n++)
+            s_win[n] = 0.5f - 0.5f * cosf(2.0f * PI * (float)n / (float)nuse);
+        s_win_n = nuse;
+    }
+    DSP_SampleBuf(audioBuf, s_nsamp + NDUMMY);
 
-    //Calculate magnitude value considering +/-2 bins from maximum
-    float power = 0.f;
-    for (i = FFTBIN - 2; i <= FFTBIN + 2; i++)
+    const int16_t *p = &audioBuf[NDUMMY]; // the samples DSP_IQ uses, L R L R ...
+    for (uint32_t k = 0; k < 2 * nuse; k++)
     {
-        float complex binf = prfft[i];
-        float bin_magnitude = cabsf(binf) / (NSAMPLES / 2);
-        //power += powf(bin_magnitude, 2);
-        power += bin_magnitude * bin_magnitude; // avoid powf()
+        const int ch = (int)(k & 1u);
+        if (p[k] < dbg_min[ch])
+            dbg_min[ch] = p[k];
+        if (p[k] > dbg_max[ch])
+            dbg_max[ch] = p[k];
     }
-    magnitude = sqrtf(power);
+}
 
-    //Calculate results
-    float re = crealf(prfft[FFTBIN]);
-    float im = cimagf(prfft[FFTBIN]);
-    phase = atan2f(im, re);
-    return magnitude - phase * I; // was magnitude + phase * I;
+// Reads 'frames' stereo frames (L, R interleaved) from the codec into buf.
+void DSP_SampleBuf(int16_t *buf, uint32_t frames)
+{
+    SAI_HandleTypeDef *h = &haudio_in_sai;
+    HAL_StatusTypeDef res = HAL_OK;
+
+    for (int attempt = 0; attempt < DSP_SAMPLE_RETRIES; attempt++)
+    {
+#if DSP_SAI_RESYNC
+        // Restart the receiver: it (re)starts on the next frame sync, so the first
+        // word is the left slot and the FIFO holds no old data.
+        __HAL_SAI_DISABLE(h);
+        uint32_t t0 = HAL_GetTick();
+        while ((h->Instance->CR1 & SAI_xCR1_SAIEN) && ((HAL_GetTick() - t0) < 3))
+            ;
+        h->Instance->CR2 |= SAI_xCR2_FFLUSH;
+        __HAL_SAI_CLEAR_FLAG(h, SAI_FLAG_OVRUDR | SAI_FLAG_AFSDET | SAI_FLAG_LFSDET | SAI_FLAG_WCKCFG);
+#endif
+        res = HAL_SAI_Receive(h, (uint8_t *)buf, frames * 2, HAL_MAX_DELAY);
+        if (HAL_OK != res)
+        {
+            sample_failed(res, buf, frames);
+            return;
+        }
+#if DSP_SAI_RESYNC
+        if (!__HAL_SAI_GET_FLAG(h, SAI_FLAG_OVRUDR))
+            return; // clean block
+        dbg_overruns++;
+#else
+        return;
+#endif
+    }
+    // Still overruns after several attempts: use the last block anyway
 }
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wstrict-aliasing"
-//Prepare ADC for sampling two channels
+// Prepare ADC for sampling two channels
 void DSP_Init(void)
 {
     uint8_t ret;
-    int32_t i;
-    int ns = NSAMPLES - 1;
     uint32_t tmp;
 
     tmp = CFG_GetParam(CFG_PARAM_BRIDGE_RM);
-    memcpy(&Rmeas, &tmp, sizeof(Rmeas));
+    Rmeas = *(float *)&tmp;
     tmp = CFG_GetParam(CFG_PARAM_BRIDGE_RADD);
-    memcpy(&RmeasAdd, &tmp, sizeof(RmeasAdd));
+    RmeasAdd = *(float *)&tmp;
     tmp = CFG_GetParam(CFG_PARAM_BRIDGE_RLOAD);
-    memcpy(&Rload, &tmp, sizeof(Rload));
+    Rload = *(float *)&tmp;
 
+    OSL_ReportDefer(1); // one message for HW + OSL files that do not fit the settings
     OSL_Select(CFG_GetParam(CFG_PARAM_OSL_SELECTED));
     OSL_LoadErrCorr();
+    OSL_ReportDefer(0);
 
+#if SND_CODEC
+    // line input for the measurements and the headphone output for the sounds
+    ret = BSP_AUDIO_IN_OUT_Init(INPUT_DEVICE_INPUT_LINE_1, OUTPUT_DEVICE_HEADPHONE, 100 - CFG_GetParam(CFG_PARAM_LIN_ATTENUATION), FSAMPLE);
+#else
     ret = BSP_AUDIO_IN_Init(INPUT_DEVICE_INPUT_LINE_1, 100 - CFG_GetParam(CFG_PARAM_LIN_ATTENUATION), FSAMPLE);
-    if (ret != AUDIO_OK)
+#endif
+    ret += wm8994_SetGain(CFG_GetParam(CFG_PARAM_PGA_GAIN));
+    if (ret == AUDIO_OK)
+        SND_Start(FSAMPLE);
+    else
     {
-        CRASH("BSP_AUDIO_IN_Init failed");
-    }
-
-    //Prepare Blackman window, >66 dB OOB rejection
-    for (i = 0; i < NSAMPLES; i++)
-    {
-        windowfunc[i] = 0.426591f - .496561f * cosf((2 * M_PI * i) / ns) + .076848f * cosf((4 * M_PI * i) / ns);
+        WARNING("Audio codec error", "The audio codec could not be initialized.\n"
+                                     "Measurements will not work.");
     }
 }
 #pragma GCC diagnostic pop
 
-//Filter array of floats with nm entries to remove outliers, and return mean
-//of the remaining entries that fall into 1 sigma interval.
-//In normal distribution, which is our case, 68% of entries fall into single
-//standard deviation range.
-static float DSP_FilterArray(float *arr, int nm, int doRetries)
+//==============================================================================
+//                              Robust statistics
+//==============================================================================
+// Median of n (<= MAXNMEAS) values; the array is sorted in place
+static float median_inplace(float *a, int n)
 {
-    int i;
-    int counter;
-    float result;
-    float low;
-    float high;
-    float deviation;
-    float mean;
-
-    if (nm <= 0)
-        return 0.0f;
-    else if (nm > MAXNMEAS)
-        nm = MAXNMEAS;
-
-    //Calculate mean
-    mean = 0.0f;
-    for (i = 0; i < nm; i++)
-        mean += arr[i];
-    mean /= nm;
-
-    if (nm < 5)
-    { //Simple case. Just return mean.
-        return mean;
-    }
-    //============================
-    // Filtering outliers
-    //============================
-
-    //Calculate standard deviation (sigma)
-    deviation = 0.0f;
-    for (i = 0; i < nm; i++)
+    for (int i = 1; i < n; i++)
     {
-        float t = arr[i] - mean;
-        t = t * t;
-        deviation += t;
-    }
-    deviation = sqrtf(deviation / nm);
-
-    //Calculate mean of entries within part of standard deviation range
-    low = mean - deviation * 0.75;
-    high = mean + deviation * 0.75;
-
-    counter = 0;
-    result = 0.0f;
-    for (i = 0; i < nm; i++)
-    {
-        if (arr[i] >= low && arr[i] <= high)
+        float key = a[i];
+        int j = i - 1;
+        while (j >= 0 && a[j] > key)
         {
-            result += arr[i];
-            counter++;
+            a[j + 1] = a[j];
+            j--;
         }
+        a[j + 1] = key;
     }
-    if (doRetries && counter < nm / 2)
-    {
-        return 0.0;
-    }
-    if (counter == 0)
-    { //Oops! Nothing falls into the range, so let's simply return mean
-        return mean;
-    }
-    result /= counter;
-    return result;
+    return (n & 1) ? a[n / 2] : 0.5f * (a[n / 2 - 1] + a[n / 2]);
 }
 
-//Same as DSP_FilterArray, but for angles in radians: samples are first unwrapped
-//around the first one so that values on both sides of +/-pi are averaged correctly,
-//then the result is wrapped back into (-pi, pi]. Returns 0.0 to ask for a retry.
-static float DSP_FilterPhase(float* arr, int nm, int doRetries)
+// Mean of the values that are within 3 robust sigmas (MAD) of the median
+static float DSP_RobustMean(const float *arr, int n)
 {
-    int i;
-    if (nm <= 0)
+    float tmp[MAXNMEAS];
+
+    if (n <= 0)
         return 0.0f;
-    if (nm > MAXNMEAS)
-        nm = MAXNMEAS;
-    float ref = arr[0];
-    for (i = 1; i < nm; i++)
+    if (n > MAXNMEAS)
+        n = MAXNMEAS;
+
+    float sum = 0.0f;
+    for (int i = 0; i < n; i++)
+        sum += arr[i];
+    if (n < 5)
+        return sum / (float)n;
+
+    for (int i = 0; i < n; i++)
+        tmp[i] = arr[i];
+    const float med = median_inplace(tmp, n);
+    for (int i = 0; i < n; i++)
+        tmp[i] = fabsf(arr[i] - med);
+    const float sigma = 1.4826f * median_inplace(tmp, n);
+    const float lim = 3.0f * sigma + FLT_EPSILON * fabsf(med);
+
+    int kept = 0;
+    sum = 0.0f;
+    for (int i = 0; i < n; i++)
     {
-        float d = arr[i] - ref;
-        if (d > M_PI)
-            arr[i] -= 2 * M_PI;
-        else if (d < -M_PI)
-            arr[i] += 2 * M_PI;
-    }
-    float res = DSP_FilterArray(arr, nm, doRetries);
-    if (res == 0.0f)
-        return res;
-    if (res > M_PI)
-        res -= 2 * M_PI;
-    else if (res <= -M_PI)
-        res += 2 * M_PI;
-    return res;
-}
-
-void DSP_Sample(void)
-{
-    extern SAI_HandleTypeDef haudio_in_sai;
-    HAL_StatusTypeDef res = HAL_SAI_Receive(&haudio_in_sai, (uint8_t *)audioBuf, (NSAMPLES + NDUMMY) * 2, HAL_MAX_DELAY);
-    if (HAL_OK != res)
-    {
-        CRASHF("HAL_SAI_Receive failed, err %d", res);
-    }
-}
-
-void DSP_Sample64(void)
-{
-    extern SAI_HandleTypeDef haudio_in_sai;
-    HAL_StatusTypeDef res = HAL_SAI_Receive(&haudio_in_sai, (uint8_t *)audioBuf, (2 + 62) * 2, HAL_MAX_DELAY);
-    if (HAL_OK != res)
-    {
-        CRASHF("HAL_SAI_Receive failed, err %d", res);
-    }
-}
-
-void DSP_Measure2(void)
-{
-    float mag_v = 0.0f;
-    float mag_i = 0.0f;
-    float pdif = 0.0f;
-    float complex res_v, res_i;
-    int i;
-    int retries = 3;
-    int nMeasurements = CFG_GetParam(CFG_PARAM_MEAS_NSCANS);
-REMEASURE:
-    for (i = 0; i < nMeasurements; i++)
-    {
-        DSP_Sample();
-
-        //NB:
-        //  If DMA is in use, HAL_SAI_Receive_DMA is to be called instead of HAL_SAI_Receive.
-        //  In this case, to provide cache coherence, a call SCB_InvalidateDCache() should be added
-        //  to the custom HAL_SAI_RxCpltCallback() implementation !!! (EU1KY)
-
-        res_i = DSP_FFT(0);
-        res_v = DSP_FFT(1);
-
-        mag_v_buf[i] = crealf(res_v);
-        mag_i_buf[i] = crealf(res_i);
-        pdif = cimagf(res_i) - cimagf(res_v);
-        //Correct phase difference quadrant
-        pdif = fmodf(pdif + M_PI, 2 * M_PI) - M_PI;
-
-        if (pdif < -M_PI)
-            pdif += 2 * M_PI;
-        else if (pdif > M_PI)
-            pdif -= 2 * M_PI;
-
-        phdif_buf[i] = pdif;
-    }
-
-    //Now perform filtering to remove outliers with sigma > 1.0
-    mag_v = DSP_FilterArray(mag_v_buf, nMeasurements, retries);
-    mag_i = DSP_FilterArray(mag_i_buf, nMeasurements, retries);
-    phdif = DSP_FilterPhase(phdif_buf, nMeasurements, retries);
-    if ((mag_v == 0.0f || mag_i == 0.0f || phdif == 0.0f) && retries > 0)
-    { //need to measure again : too much noise detected
-        retries--;
-        goto REMEASURE;
-    }
-
-    magdif = mag_v / _nonz(mag_i);
-    //Calculate derived results
-    magmv_v = mag_v * MCF;
-    magmv_i = mag_i * MCF;
-}
-
-//Set frequency, run measurement sampling and calculate phase, magnitude ratio
-//and Z from sampled data, applying hardware error correction and OSL correction
-//if requested. Note that clock source remains turned on after the measurement!
-void DSP_Measure(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements)
-{
-    float mag_v = 0.0f;
-    float mag_i = 0.0f;
-    float pdif = 0.0f;
-    float complex res_v, res_i;
-    int i;
-    int retries = 3;
-
-    assert_param(nMeasurements > 0);
-    if (nMeasurements > MAXNMEAS)
-        nMeasurements = MAXNMEAS;
-
-    if (freqHz == 0)
-    {
-        freqHz = GEN_GetLastFreq();
-    }
-    else
-    {
-        if (freqHz < BAND_FMIN || freqHz > CFG_GetParam(CFG_PARAM_BAND_FMAX))
-        { // Set defaults for out of band measurements
-            magmv_v = 500.f;
-            magmv_i = 500.f;
-            phdifdeg = 0.f;
-            magdifdb = 0.f;
-            mZ = 50.0f + 0.0fi;
-            return;
+        if (fabsf(arr[i] - med) <= lim)
+        {
+            sum += arr[i];
+            kept++;
         }
-        GEN_SetMeasurementFreq(freqHz);
     }
+    return kept ? (sum / (float)kept) : med;
+}
 
-REMEASURE:
-    for (i = 0; i < nMeasurements; i++)
+// Acquires n blocks and computes magdif, phdif, magmv_v, magmv_i.
+//   magdif = mean|V| / mean|I|            (same definition as before)
+//   phdif  = arg(I) - arg(V)              (vector average: arg of sum V*conj(I))
+// Blocks whose V/I ratio is an outlier (median / MAD, 3 sigma) are left out.
+static void DSP_Acquire(int n)
+{
+    float complex v[MAXNMEAS], c[MAXNMEAS]; // V and I of every block
+    float qr[MAXNMEAS], qi[MAXNMEAS];       // per-block V/I (for outlier detection only)
+    float d[MAXNMEAS], tmp[MAXNMEAS];
+    uint8_t use[MAXNMEAS];
+    int cnt = 0;
+
+    if (n < 1)
+        n = 1;
+    if (n > MAXNMEAS)
+        n = MAXNMEAS;
+
+    dbg_start();
+    for (int k = 0; k < n; k++)
     {
         DSP_Sample();
 
-        //NB:
-        //  If DMA is in use, HAL_SAI_Receive_DMA is to be called instead of HAL_SAI_Receive.
-        //  In this case, to provide cache coherence, a call SCB_InvalidateDCache() should be added
-        //  to the custom HAL_SAI_RxCpltCallback() implementation !!! (EU1KY)
+        // NB: if DMA is ever used instead of HAL_SAI_Receive, SCB_InvalidateDCache()
+        // must be called before reading audioBuf (EU1KY)
+        c[k] = DSP_IQ(0); // I channel
+        v[k] = DSP_IQ(1); // V channel
 
-        res_i = DSP_FFT(0);
-        res_v = DSP_FFT(1);
+#if DSP_DEBUG
+        {
+            static float prev = 0;
+            float phase = atan2f(cimagf(v[k]), crealf(v[k]));
+            float delta = phase - prev;
+            while (delta > PI)
+                delta -= 2.0f * PI;
+            while (delta < -PI)
+                delta += 2.0f * PI;
+            dbg_phase = phase;
+            dbg_delta = delta * 180.0f / PI;
+            prev = phase;
+        }
+#endif
 
-        mag_v_buf[i] = crealf(res_v);
-        mag_i_buf[i] = crealf(res_i);
-        pdif = cimagf(res_i) - cimagf(res_v);
-        //Correct phase difference quadrant
-        pdif = fmodf(pdif + M_PI, 2 * M_PI) - M_PI;
+        const float p = crealf(c[k]) * crealf(c[k]) + cimagf(c[k]) * cimagf(c[k]);
+        if (p > 0.0f)
+        {
+            float complex q = v[k] * conjf(c[k]) / p;
+            qr[k] = crealf(q);
+            qi[k] = cimagf(q);
+            use[k] = 1;
+            cnt++;
+        }
+        else
+        {
+            qr[k] = qi[k] = 0.0f;
+            use[k] = 0;
+        }
+    }
+    dbg_blocks += (uint32_t)n;
 
-        if (pdif < -M_PI)
-            pdif += 2 * M_PI;
-        else if (pdif > M_PI)
-            pdif -= 2 * M_PI;
+    // Raw block-to-block jitter (before any rejection) for diagnostics
+    if (cnt >= 2)
+    {
+        float mr = 0.0f, mi = 0.0f;
+        for (int k = 0; k < n; k++)
+        {
+            if (use[k])
+            {
+                mr += qr[k];
+                mi += qi[k];
+            }
+        }
+        mr /= (float)cnt;
+        mi /= (float)cnt;
 
-        phdif_buf[i] = pdif;
+        const float complex qm = mr + mi * I;
+        float dev = 0.0f, ph2 = 0.0f;
+        for (int k = 0; k < n; k++)
+        {
+            if (use[k])
+            {
+                const float dr = qr[k] - mr, di = qi[k] - mi;
+                dev += dr * dr + di * di;
+                const float complex rel = (qr[k] + qi[k] * I) * conjf(qm);
+                const float ph = atan2f(cimagf(rel), crealf(rel));
+                ph2 += ph * ph;
+            }
+        }
+        dbg_spread = sqrtf(dev / (float)cnt) / _nonz(sqrtf(mr * mr + mi * mi));
+        dbg_phsd = sqrtf(ph2 / (float)cnt) * 180.0f / PI;
     }
 
-    //Now perform filtering to remove outliers with sigma > 1.0
-    mag_v = DSP_FilterArray(mag_v_buf, nMeasurements, retries);
-    mag_i = DSP_FilterArray(mag_i_buf, nMeasurements, retries);
-    phdif = DSP_FilterPhase(phdif_buf, nMeasurements, retries);
-    if ((mag_v == 0.0f || mag_i == 0.0f || phdif == 0.0f) && retries > 0)
-    { //need to measure again : too much noise detected
-        retries--;
-        goto REMEASURE;
+    // Outlier rejection (needs a few blocks to be meaningful)
+    if (cnt >= 5)
+    {
+        int m = 0;
+        for (int k = 0; k < n; k++)
+        {
+            if (use[k])
+                tmp[m++] = qr[k];
+        }
+        const float mr = median_inplace(tmp, m);
+        m = 0;
+        for (int k = 0; k < n; k++)
+        {
+            if (use[k])
+                tmp[m++] = qi[k];
+        }
+        const float mi = median_inplace(tmp, m);
+
+        m = 0;
+        for (int k = 0; k < n; k++)
+        {
+            if (use[k])
+            {
+                const float dr = qr[k] - mr, di = qi[k] - mi;
+                d[k] = sqrtf(dr * dr + di * di);
+                tmp[m++] = d[k];
+            }
+        }
+        const float mq = sqrtf(mr * mr + mi * mi);
+        const float sigma = 1.4826f * median_inplace(tmp, m);
+        const float lim = 3.0f * sigma + 1e-6f * mq;
+
+        for (int k = 0; k < n; k++)
+        {
+            if (use[k] && d[k] > lim)
+            {
+                use[k] = 0;
+                dbg_rejected++;
+            }
+        }
     }
 
-    magdif = mag_v / _nonz(mag_i);
+    float complex Svi = 0.0f;
+    float Sii = 0.0f, sumV = 0.0f, sumI = 0.0f;
+    int nk = 0;
+    for (int k = 0; k < n; k++)
+    {
+        if (use[k])
+        {
+            Svi += v[k] * conjf(c[k]);
+            Sii += crealf(c[k]) * crealf(c[k]) + cimagf(c[k]) * cimagf(c[k]);
+            sumV += cabsf(v[k]);
+            sumI += cabsf(c[k]);
+            nk++;
+        }
+    }
+
+    if (nk == 0 || !(Sii > 0.0f))
+    {
+        // No usable I signal (e.g. nothing connected): keep the old behaviour
+        float mv = 0.0f, mi = 0.0f;
+        for (int k = 0; k < n; k++)
+        {
+            mv += cabsf(v[k]);
+            mi += cabsf(c[k]);
+        }
+        mv /= (float)n;
+        mi /= (float)n;
+        magdif = mv / _nonz(mi);
+        phdif = 0.0f;
+        magmv_v = mv * MCF;
+        magmv_i = mi * MCF;
+        return;
+    }
+
+    magdif = sumV / _nonz(sumI);
+    phdif = atan2f(-cimagf(Svi), crealf(Svi)); // = arg(I * conj(V))
+    magmv_v = (sumV / (float)nk) * MCF;
+    magmv_i = (sumI / (float)nk) * MCF;
+}
+
+// Derived results (after Acquire): error correction, dB, degrees, Z
+static void DSP_Finish(uint32_t freqHz, int applyErrCorr)
+{
     if (applyErrCorr)
         OSL_CorrectErr(freqHz, &magdif, &phdif);
 
-    //Calculate derived results
-    magmv_v = mag_v * MCF;
-    magmv_i = mag_i * MCF;
-
-    phdifdeg = (phdif * 180.) / M_PI;
-    magdifdb = 20 * log10f(magdif);
+    phdifdeg = (phdif * 180.f) / PI;
+    magdifdb = 20 * log10f(_nonz(magdif));
     mZ = DSP_CalcR() + DSP_CalcX() * I;
-
-    //Apply OSL correction if needed
-    if (applyOSL)
-    {
-        mZ = OSL_CorrectZ(freqHz, mZ);
-    }
 }
 
-//Set frequency, run measurement sampling and calculate phase, magnitude ratio
-//and Z from sampled data, applying hardware error correction and OSL correction
-//if requested. Note that clock source remains turned on after the measurement!
-void DSP_Measure_DET(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements)
+// Sets the measurement frequency. Returns 0 when the frequency is out of band
+// (defaults are stored in the results then).
+// txOnly: use GEN_SetTXFreq (CLK2 / tracking) instead of GEN_SetMeasurementFreq
+static int DSP_SetFreq(uint32_t *freqHz, int checkBand, int txOnly)
 {
-    float mag_v = 0.0f;
-    float mag_i = 0.0f;
-    float pdif = 0.0f;
-    float complex res_v, res_i;
-    int i;
-    int retries = 3;
-
-    assert_param(nMeasurements > 0);
-    if (nMeasurements > MAXNMEAS)
-        nMeasurements = MAXNMEAS;
-
-    if (freqHz == 0)
+    if (*freqHz == 0)
     {
-        freqHz = GEN_GetLastFreq();
+        *freqHz = GEN_GetLastFreq();
+        return 1;
     }
-    else
-    {
-        if (freqHz < BAND_FMIN || freqHz > CFG_GetParam(CFG_PARAM_BAND_FMAX))
-        { // Set defaults for out of band measurements
-            magmv_v = 500.f;
-            magmv_i = 500.f;
-            phdifdeg = 0.f;
-            magdifdb = 0.f;
-            mZ = 50.0f + 0.0fi;
-            return;
-        }
-        //GEN_SetMeasurementFreq(freqHz);
-        GEN_SetTXFreq(freqHz);
-    }
-
-REMEASURE:
-    for (i = 0; i < nMeasurements; i++)
-    {
-        DSP_Sample();
-
-        //NB:
-        //  If DMA is in use, HAL_SAI_Receive_DMA is to be called instead of HAL_SAI_Receive.
-        //  In this case, to provide cache coherence, a call SCB_InvalidateDCache() should be added
-        //  to the custom HAL_SAI_RxCpltCallback() implementation !!! (EU1KY)
-
-        res_i = DSP_FFT(0);
-        res_v = DSP_FFT(1);
-
-        mag_v_buf[i] = crealf(res_v);
-        mag_i_buf[i] = crealf(res_i);
-        pdif = cimagf(res_i) - cimagf(res_v);
-        //Correct phase difference quadrant
-        pdif = fmodf(pdif + M_PI, 2 * M_PI) - M_PI;
-
-        if (pdif < -M_PI)
-            pdif += 2 * M_PI;
-        else if (pdif > M_PI)
-            pdif -= 2 * M_PI;
-
-        phdif_buf[i] = pdif;
-    }
-
-    //Now perform filtering to remove outliers with sigma > 1.0
-    mag_v = DSP_FilterArray(mag_v_buf, nMeasurements, retries);
-    mag_i = DSP_FilterArray(mag_i_buf, nMeasurements, retries);
-    phdif = DSP_FilterPhase(phdif_buf, nMeasurements, retries);
-    if ((mag_v == 0.0f || mag_i == 0.0f || phdif == 0.0f) && retries > 0)
-    { //need to measure again : too much noise detected
-        retries--;
-        goto REMEASURE;
-    }
-
-    magdif = mag_v / _nonz(mag_i);
-    if (applyErrCorr)
-        OSL_CorrectErr(freqHz, &magdif, &phdif);
-
-    //Calculate derived results
-    magmv_v = mag_v * MCF;
-    magmv_i = mag_i * MCF;
-
-    phdifdeg = (phdif * 180.) / M_PI;
-    magdifdb = 20 * log10f(magdif);
-    mZ = DSP_CalcR() + DSP_CalcX() * I;
-
-    //Apply OSL correction if needed
-    if (applyOSL)
-    {
-        mZ = OSL_CorrectZ(freqHz, mZ);
-    }
-}
-
-//KD8CEC  : CLK2 TX
-//Set frequency, run measurement sampling and calculate phase, magnitude ratio
-//and Z from sampled data, applying hardware error correction and OSL correction
-//if requested. Note that clock source remains turned on after the measurement!
-float DSP_MeasureTrack(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements)
-{
-    //float mag_v = 0.0f;
-    float mag_i = 0.0f;
-    //float pdif = 0.0f;
-    //float complex res_v;
-    float complex res_i;
-    int i;
-    int retries = 3;
-
-    /*  if (freqHz < BAND_FMIN || freqHz > CFG_GetParam(CFG_PARAM_BAND_FMAX))
+    if (checkBand && (*freqHz < BAND_FMIN || *freqHz > CFG_GetParam(CFG_PARAM_BAND_FMAX)))
     { // Set defaults for out of band measurements
         magmv_v = 500.f;
         magmv_i = 500.f;
         phdifdeg = 0.f;
         magdifdb = 0.f;
         mZ = 50.0f + 0.0fi;
-        return ;
-    }*/
-    GEN_SetTXFreq(freqHz);
-    HS_SetPower(2, CLK2_drive, 1); // CLK2: 2 mA .. 8 mA
-    //Init
-    memset(audioBuf, 0, sizeof(audioBuf));
-
-    for (i = 0; i <= nMeasurements; i++)
-    {
-
-        DSP_Sample();       //TILE:4.7Sec
-        res_i = DSP_FFT(0); //Input //TILE:0.3Sec
-
-        // mag_v_buf[i] = crealf(res_v);
-        mag_i_buf[i] = crealf(res_i);
+        return 0;
     }
-
-    //Now perform filtering to remove outliers with sigma > 1.0
-    mag_i = DSP_FilterArray(mag_i_buf, nMeasurements, retries);
-
-    return mag_i;
+    if (txOnly)
+        GEN_SetTXFreq(*freqHz);
+    else
+        GEN_SetMeasurementFreq(*freqHz);
+    return 1;
 }
 
-//extern float complex OSL_CorrectZ_LC(uint32_t fhz, float complex zMeasured);
+//==============================================================================
+//                              Measurement API
+//==============================================================================
+// Measurement without calculating Z (magnitude ratio and phase only)
+void DSP_Measure2(void)
+{
+    DSP_Acquire((int)GEN_Scans(0, CFG_GetParam(CFG_PARAM_MEAS_NSCANS)));
+}
+
+// Set frequency, run measurement sampling and calculate phase, magnitude ratio
+// and Z from sampled data, applying hardware error correction and OSL correction
+// if requested. Note that clock source remains turned on after the measurement!
+void DSP_Measure(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements)
+{
+    assert_param(nMeasurements > 0);
+
+    if (!DSP_SetFreq(&freqHz, 1, 0))
+        return;
+
+    DSP_Acquire(nMeasurements);
+    DSP_Finish(freqHz, applyErrCorr);
+
+    // Apply OSL correction if needed
+    if (applyOSL)
+        mZ = OSL_CorrectZ(freqHz, mZ);
+}
+
+// KD8CEC : CLK2 TX
+// Returns the measured magnitude of the I channel
+float DSP_MeasureTrack(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements)
+{
+    float mag_i[MAXNMEAS];
+
+    (void)applyErrCorr;
+    (void)applyOSL;
+
+    if (nMeasurements < 1)
+        nMeasurements = 1;
+    if (nMeasurements > MAXNMEAS)
+        nMeasurements = MAXNMEAS;
+
+    GEN_SetTXFreq(freqHz);
+    HS_SetPower(2, CLK2_drive, 1); // CLK2: 2 mA .. 8 mA
+
+    DSP_Sample(); // first block only lets the circuit settle, it is not used
+    dbg_start();
+
+    for (int i = 0; i < nMeasurements; i++)
+    {
+        DSP_Sample();
+        mag_i[i] = cabsf(DSP_IQ(0)); // Input
+    }
+    return DSP_RobustMean(mag_i, nMeasurements);
+}
+
+// extern float complex OSL_CorrectZ_LC(uint32_t fhz, float complex zMeasured);
 extern float complex LC_OSL_CorrectZ(uint32_t fhz, float complex zMeasured);
 
 void DSP_MeasureLC(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements)
 {
-    float mag_v = 0.0f;
-    float mag_i = 0.0f;
-    float pdif = 0.0f;
-    float complex res_v, res_i;
-    int i;
-    int retries = 3;
-
     assert_param(nMeasurements > 0);
-    if (nMeasurements > MAXNMEAS)
-        nMeasurements = MAXNMEAS;
 
-    if (freqHz == 0)
-    {
-        freqHz = GEN_GetLastFreq();
-    }
-    else
-    {
-        GEN_SetMeasurementFreq(freqHz);
-    }
+    DSP_SetFreq(&freqHz, 0, 0); // no band check for LC measurements
 
-    for (i = 0; i < nMeasurements; i++)
-    {
-        DSP_Sample();
+    DSP_Acquire(nMeasurements);
+    DSP_Finish(freqHz, applyErrCorr);
 
-        res_i = DSP_FFT(0);
-        res_v = DSP_FFT(1);
-
-        mag_v_buf[i] = crealf(res_v);
-        mag_i_buf[i] = crealf(res_i);
-        pdif = cimagf(res_i) - cimagf(res_v);
-
-        //Correct phase difference quadrant
-        pdif = fmodf(pdif + M_PI, 2 * M_PI) - M_PI;
-
-        if (pdif < -M_PI)
-            pdif += 2 * M_PI;
-        else if (pdif > M_PI)
-            pdif -= 2 * M_PI;
-
-        phdif_buf[i] = pdif;
-    }
-
-    //Now perform filtering to remove outliers with sigma > 1.0
-    mag_v = DSP_FilterArray(mag_v_buf, nMeasurements, retries);
-    mag_i = DSP_FilterArray(mag_i_buf, nMeasurements, retries);
-    phdif = DSP_FilterPhase(phdif_buf, nMeasurements, retries);
-
-    magdif = mag_v / _nonz(mag_i);
-
-    if (applyErrCorr)
-        OSL_CorrectErr(freqHz, &magdif, &phdif);
-
-    //Calculate derived results
-    magmv_v = mag_v * MCF;
-    magmv_i = mag_i * MCF;
-
-    phdifdeg = (phdif * 180.) / M_PI;
-    magdifdb = 20 * log10f(magdif);
-    mZ = DSP_CalcR() + DSP_CalcX() * I;
-
-    //Apply OSL correction if needed
     if (applyOSL)
-    {
         mZ = LC_OSL_CorrectZ(freqHz, mZ);
-        //mZ = OSL_CorrectZ(freqHz, mZ);
-    }
 }
 
 // END OF KD8CEC's LOGIC
 //------------------------------------------------------------------
 
-//Return last measured Z
+// Return last measured Z
 DSP_RX DSP_MeasuredZ(void)
 {
     return mZ;
 }
 
-//Return last measured phase shift
+// Return last measured phase shift
 float DSP_MeasuredPhase(void)
 {
     return phdif;
@@ -684,34 +660,18 @@ float DSP_MeasuredDiff(void)
     return magdif;
 }
 
-float complex DSP_MeasuredMagPhaseV(void)
-{
-    return magphase_v;
-}
-
-float complex DSP_MeasuredMagPhaseI(void)
-{
-    return magphase_i;
-}
-
 float DSP_MeasuredMagVmv(void)
 {
-    //from WM8994 spec & from the driver
+    // from WM8994 spec & from the driver
     uint8_t attvalue = VOLUME_IN_CONVERT(100 - CFG_GetParam(CFG_PARAM_LIN_ATTENUATION));
     float dbatt = (239 - attvalue) * 0.375f;
     float fatt = powf(10.f, dbatt / 20);
     return magmv_v * fatt;
 }
 
-//KD8CEC
-float DSP_MeasuredMagV(void)
-{
-    return magmv_v;
-}
-
 float DSP_MeasuredMagImv(void)
 {
-    //from WM8994 spec & from the driver
+    // from WM8994 spec & from the driver
     uint8_t attvalue = VOLUME_IN_CONVERT(100 - CFG_GetParam(CFG_PARAM_LIN_ATTENUATION));
     float dbatt = (239 - attvalue) * 0.375f;
     float fatt = powf(10.f, dbatt / 20);
@@ -721,7 +681,7 @@ float DSP_MeasuredMagImv(void)
 static float DSP_CalcR(void)
 {
     float RR = (cosf(phdif) * Rtotal * magdif) - (Rmeas + RmeasAdd);
-    //NB: It can be negative here! OSL calibration gets rid of the sign.
+    // NB: It can be negative here! OSL calibration gets rid of the sign.
     return RR;
 }
 
@@ -730,26 +690,24 @@ float DSP_CalcX(void)
     return sinf(phdif) * Rtotal * magdif;
 }
 
-//Calculate VSWR from Z, based on Z0 from configuration
+// Calculate VSWR from Z, based on Z0 from configuration
 float DSP_CalcVSWR(DSP_RX Z)
 {
-    float X2 = powf(cimagf(Z), 2);
+    const float z0 = (float)CFG_GetParam(CFG_PARAM_R0);
+    const float X2 = cimagf(Z) * cimagf(Z);
     float R = crealf(Z);
-    if (R < 0.0)
-    {
-        R = 0.0;
-    }
-    float ro = sqrtf((powf((R - CFG_GetParam(CFG_PARAM_R0)), 2) + X2) / _nonz(powf((R + CFG_GetParam(CFG_PARAM_R0)), 2) + X2));
+    if (R < 0.0f)
+        R = 0.0f;
+
+    const float num = (R - z0) * (R - z0) + X2;
+    const float den = (R + z0) * (R + z0) + X2;
+    float ro = sqrtf(num / _nonz(den));
     if (ro > .999f)
-    {
         ro = 0.999f;
-    }
-    X2 = (1.0f + ro) / (1.0f - ro);
-    return X2;
+    return (1.0f + ro) / (1.0f - ro);
 }
 
-uint32_t DSP_GetIF(void)
+uint32_t DSP_GetIF(void) // MOD
 {
-    static const float binwidth = ((float)(FSAMPLE)) / (NSAMPLES);
-    return (uint32_t)(binwidth * FFTBIN); //10031,25 Hz -> 10031 Hz
+    return (uint32_t)IQ_FREQ;
 }

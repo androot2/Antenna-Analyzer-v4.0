@@ -1,13 +1,33 @@
+# ANDROOT v4.0 - rewritten fork of the EU1KY antenna analyzer firmware
+
+This repository is a fork of [EU1KY/Analyzer_EU1KY_CEC_AKF](https://github.com/EU1KY/Analyzer_EU1KY_CEC_AKF)
+(firmware AKF-1.04 by EU1KY, DH1AKF and KD8CEC) for the STM32F746G-Discovery board. Most of the code
+was reworked; the original README follows below.
+
+Main changes against AKF-1.04:
+
+- New user interface: dark menus and windows in one style, double-buffered LCD, no flicker.
+- IQ measurement at fs/4 instead of the FFT path; Si5351 PLL lock wait before every measurement.
+- Frequency sweep: live point-by-point drawing, markers, cubic interpolation, smoothing on the reflection coefficient.
+- Calibration (HW, OSL, S21, L/C): files with a header (settings check at start), quality lines, Cancel during scans.
+- 7th harmonic of the Si5351 (Config "7th harmonic"), band up to 2000 MHz; Oscillator Test with result lines.
+- New windows: Signal Level, Quartz, L/C meter (AUTO / L / C), DSP audio FFT, Tetris, 3D cube, Ethernet screen view in a browser.
+- PC screen emulator with tests (`tools/emu`): the real firmware renders its screens to PNG without the board.
+
+Full description, change history, design decisions and test procedure (in Polish):
+[DOKUMENTACJA.md](DOKUMENTACJA.md).
+
+Build: STM32CubeIDE 2.3.0 (GNU Tools for STM32 14.3) or `make` with that toolchain in PATH.
+License: GPL v3 (see [LICENSE](LICENSE)), as the original project.
+
+---
+
 # Note from EU1KY
 
 DH1AKF passed away on March 19, 2021.
 EU1KY is taking over his repo maintenance, now at the EU1KY GIT account since the original repo is not accessible for commits.
 The code is cleaned in order to be built without warnings. Some bugs have been fixed, some improvements made.
 I have no much time to deal with this code, but will add some requested features and fixes soon.
-
-# Further development
-
-The project development continues here https://github.com/thomz0r/mini1300-firmware
 
 # antennaanalyzer
 EU1KY Antenna Analyzer Firmware modified by DH1AKF and KD8CEC
@@ -22,7 +42,7 @@ EU1KY site README.md
 
 The EU1KY antenna analyzer V3 is an open source project to build your own, reasonably cheap but very functional antenna analyzer that is a handful tool for tuning coax-fed shortwave ham radio and CB antennas. Parameters are similar to known RigExpert AA-170, but color TFT LCD and some features outperform it in usability. Moreover, you have fun building this tool on your own and save some money.
 
-See [Wiki](https://github.com/EU1KY/eu1ky_aa_v3/wiki) for details.
+See [Wiki](https://bitbucket.org/kuchura/eu1ky_aa_v3/wiki/Home) for details.
 
 Other related sites: 
 

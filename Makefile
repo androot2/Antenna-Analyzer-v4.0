@@ -15,10 +15,10 @@ else
 endif
 
 ifeq ($(DETECTED_OS),Windows)
-   mkdir = mkdir $(subst /,\,$(1)) > nul 2>&1 || (exit 0)
-   rm = $(wordlist 2,65535,$(foreach FILE,$(subst /,\,$(1)),& del $(FILE) > nul 2>&1)) || (exit 0)
-   rmdir = del /F /S /Q $(subst /,\,$(1)) > nul 2>&1 || (exit 0)
-   gen_timestamp = gen_timestamp.bat
+   mkdir = mkdir -p $(1)
+   rm = rm -f $(1)
+   rmdir = rm -rf $(1)
+   gen_timestamp = cmd /C gen_timestamp.bat
 else
    mkdir = mkdir -p $(1)
    rm = rm $(1) > /dev/null 2>&1 || true
@@ -92,6 +92,9 @@ INCLUDE = -ISrc/BSP/Components/ampire480272 \
           -I./Src/analyzer/rtc \
           -I./Src/analyzer/gpio \
           -I./Src/analyzer/digital \
+          -I./Src/analyzer/net \
+          -I./Src/lwip/port \
+          -I./Src/lwip/src/include \
           -I./Src/BSP/Components/ampire480272 \
           -I./Src/BSP/Components/ampire640480 \
           -I./Src/BSP/Components/Common \
@@ -115,11 +118,10 @@ INCLUDE = -ISrc/BSP/Components/ampire480272 \
 
 SRC :=   Src/analyzer/config/config.c \
         Src/analyzer/dsp/dsp.c \
+        Src/analyzer/dsp/sound.c \
         Src/analyzer/dsp/audioirq.c \
-        Src/analyzer/gen/adf4350.c \
-        Src/analyzer/gen/adf4351.c \
-        Src/analyzer/gen/si5338a.c \
         Src/analyzer/gen/gen.c \
+        Src/analyzer/gen/fmmod.c \
         Src/analyzer/gen/rational.c \
         Src/analyzer/gen/si5351.c \
         Src/analyzer/gen/si5351_hs.c \
@@ -128,51 +130,56 @@ SRC :=   Src/analyzer/config/config.c \
         Src/analyzer/lcd/font.c \
         Src/analyzer/lcd/fran.c \
         Src/analyzer/lcd/franbig.c \
-        Src/analyzer/lcd/hit.c \
         Src/analyzer/lcd/LCD.c \
         Src/analyzer/lcd/libnsbmp.c \
         Src/analyzer/lcd/lodepng.c \
         Src/analyzer/lcd/sdigits.c \
         Src/analyzer/lcd/smith.c \
-        Src/analyzer/lcd/textbox.c \
+        Src/analyzer/lcd/ui.c \
         Src/analyzer/lcd/touch.c \
-        Src/analyzer/lcd/menufont.c \
         Src/analyzer/lcd/bdigits.c \
         Src/analyzer/osl/match.c \
         Src/analyzer/osl/oslfile.c \
         Src/analyzer/uartcomm/aauart.c \
         Src/analyzer/uartcomm/fifo.c \
-        Src/analyzer/uartcomm/minivnaemul.c \
         Src/analyzer/uartcomm/aa600emul.c \
-        Src/analyzer/uartcomm/bt.c \
         Src/analyzer/uartcomm/shell.c \
         Src/analyzer/uartcomm/nanovna.c \
-        Src/analyzer/window/fftwnd.c \
         Src/analyzer/window/generator.c \
         Src/analyzer/window/keyboard.c \
         Src/analyzer/window/mainwnd.c \
         Src/analyzer/window/measurement.c \
+        Src/analyzer/window/multiswr.c \
+        Src/analyzer/window/siglevel.c \
         Src/analyzer/window/num_keypad.c \
         Src/analyzer/window/oslcal.c \
         Src/analyzer/window/panfreq.c \
         Src/analyzer/window/panvswr2.c \
         Src/analyzer/window/screenshot.c \
         Src/analyzer/window/tdr.c \
-        Src/analyzer/window/recandplay.c \
         Src/analyzer/window/trackspectr.c \
         Src/analyzer/window/weaksignal.c \
         Src/analyzer/window/spectr.c \
+        Src/analyzer/window/sstv.c \
+        Src/analyzer/window/morse.c \
+        Src/analyzer/window/tetris.c \
+        Src/analyzer/window/cube.c \
+        Src/analyzer/window/audiofft.c \
         Src/analyzer/window/measurelcr.c \
         Src/analyzer/adc/stm32_ub_adc3_single.c \
         Src/analyzer/adc/stm32_ub_system.c \
         Src/analyzer/rtc/DS3231.c \
-        Src/analyzer/rtc/STM32F7RTC.c \
         Src/analyzer/gpio/gpio_control.c \
         Src/analyzer/BeepTimer.c \
         Src/analyzer/digital/crc14.c \
         Src/analyzer/digital/encode_rs_int.c \
         Src/analyzer/digital/init_rs_int.c \
         Src/analyzer/digital/JTEncode.c \
+        Src/analyzer/net/net.c \
+        Src/analyzer/net/httpview.c \
+        $(wildcard Src/lwip/src/core/*.c) \
+        $(wildcard Src/lwip/src/core/ipv4/*.c) \
+        Src/lwip/src/netif/ethernet.c \
         Src/BSP/Components/ft5336/ft5336.c \
         Src/BSP/Components/ov9655/ov9655.c \
         Src/BSP/Components/s5k5cag/s5k5cag.c \

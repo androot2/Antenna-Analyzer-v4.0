@@ -108,25 +108,55 @@ DSTATUS SD_status(BYTE lun)
   * @param  count: Number of sectors to read (1..128)
   * @retval DRESULT: Operation result
   */
+/*
+ * Bounce buffer in internal SRAM.
+ * The SDMMC FIFO must be fed / emptied by the DMA without gaps. When the user
+ * buffer is in the external SDRAM (shared with the LTDC refresh and DMA2D),
+ * the DMA can be stalled long enough for a TX underrun / RX overrun, and the
+ * transfer fails (e.g. a 0-byte OSL file). The DMA also uses 4-word bursts,
+ * which need 16-byte aligned addresses (a burst must not cross 1 KB).
+ * So only aligned buffers in internal SRAM are transferred directly; all
+ * others go through this buffer, a few sectors at a time.
+ */
+#define SD_BOUNCE_SECTORS 8
+static uint32_t sd_bounce[SD_BOUNCE_SECTORS * BLOCK_SIZE / 4] __attribute__((aligned(32)));
+
+static int sd_dma_direct_ok(const void *p)
+{
+  uint32_t a = (uint32_t)p;
+  return (a >= 0x20000000ul) && (a < 0x20050000ul) && ((a & 15u) == 0);
+}
+
+static uint64_t sd_addr(DWORD sector)
+{
+  return (uint64_t)sector * BLOCK_SIZE; /* 64-bit: no overflow above 4 GB */
+}
+
 DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
 {
-    DRESULT res = RES_OK;
-
-    if(BSP_SD_ReadBlocks_DMA((uint32_t*)buff,
-                       (uint64_t) (sector * BLOCK_SIZE),
-                       BLOCK_SIZE,
-                       count) != MSD_OK)
+    //NB: BSP_SD_ReadBlocks_DMA is blocking in the CubeF7 BSP. After the DMA
+    //    read the D-cache must be invalidated for coherence (EU1KY).
+    if (sd_dma_direct_ok(buff))
     {
-        res = RES_ERROR;
+        DRESULT res = RES_OK;
+        if (BSP_SD_ReadBlocks_DMA((uint32_t *)buff, sd_addr(sector), BLOCK_SIZE, count) != MSD_OK)
+            res = RES_ERROR;
+        SCB_InvalidateDCache_by_Addr((uint32_t *)buff, (int32_t)(count * BLOCK_SIZE));
+        return res;
     }
 
-    //NB:
-    //  If DMA is in use, BSP_SD_ReadBlocks_DMA is to be called instead of BSP_SD_ReadBlocks.
-    //  (Its implementation is actually blocking in the CubeF7 BSP).
-    //  Anyway, to provide cache coherence, a call SCB_InvalidateDCache() should be added
-    //  after the DMA read operation! Uncomment it below. (EU1KY)
-    SCB_InvalidateDCache_by_Addr((uint32_t*)buff, (int32_t)(count * BLOCK_SIZE));
-    return res;
+    while (count)
+    {
+        UINT n = (count > SD_BOUNCE_SECTORS) ? SD_BOUNCE_SECTORS : count;
+        if (BSP_SD_ReadBlocks_DMA(sd_bounce, sd_addr(sector), BLOCK_SIZE, n) != MSD_OK)
+            return RES_ERROR;
+        SCB_InvalidateDCache_by_Addr(sd_bounce, (int32_t)(n * BLOCK_SIZE));
+        memcpy(buff, sd_bounce, n * BLOCK_SIZE);
+        buff += n * BLOCK_SIZE;
+        sector += n;
+        count -= n;
+    }
+    return RES_OK;
 }
 
 /**
@@ -140,22 +170,28 @@ DRESULT SD_read(BYTE lun, BYTE *buff, DWORD sector, UINT count)
 #if _USE_WRITE == 1
 DRESULT SD_write(BYTE lun, const BYTE *buff, DWORD sector, UINT count)
 {
-    DRESULT res = RES_OK;
-
-    //NB:
-    //  If DMA is in use, by calling BSP_SD_WriteBlocks_DMA()
-    //  (this function is actually blocking in CubeF7 BSP implementation),
-    //  the D-cache must be flushed before the DMA write operation start.
-    //  Uncomment the line below in this case! (EU1KY)
-    SCB_CleanDCache_by_Addr((uint32_t*)buff, (int32_t)(count * BLOCK_SIZE));
-
-    if(BSP_SD_WriteBlocks_DMA((uint32_t*)buff,
-                        (uint64_t)(sector * BLOCK_SIZE),
-                        BLOCK_SIZE, count) != MSD_OK)
+    //NB: BSP_SD_WriteBlocks_DMA() is blocking in the CubeF7 BSP. The D-cache
+    //    must be cleaned before the DMA write starts (EU1KY).
+    if (sd_dma_direct_ok(buff))
     {
-        res = RES_ERROR;
+        SCB_CleanDCache_by_Addr((uint32_t *)buff, (int32_t)(count * BLOCK_SIZE));
+        if (BSP_SD_WriteBlocks_DMA((uint32_t *)buff, sd_addr(sector), BLOCK_SIZE, count) != MSD_OK)
+            return RES_ERROR;
+        return RES_OK;
     }
-    return res;
+
+    while (count)
+    {
+        UINT n = (count > SD_BOUNCE_SECTORS) ? SD_BOUNCE_SECTORS : count;
+        memcpy(sd_bounce, buff, n * BLOCK_SIZE);
+        SCB_CleanDCache_by_Addr(sd_bounce, (int32_t)(n * BLOCK_SIZE));
+        if (BSP_SD_WriteBlocks_DMA(sd_bounce, sd_addr(sector), BLOCK_SIZE, n) != MSD_OK)
+            return RES_ERROR;
+        buff += n * BLOCK_SIZE;
+        sector += n;
+        count -= n;
+    }
+    return RES_OK;
 }
 #endif /* _USE_WRITE == 1 */
 

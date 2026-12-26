@@ -36,11 +36,8 @@ void shell_rx_proc(void);
 
 void shell_init(const char* prompt);
 void shell_task(char key);
-void shell_run(char* str);
 void shell_prompt(void);
 void shell_str2num(char* p_str, uint32_t* pNum);
-void shell_get_args(uint32_t argv[]);
-int32_t shell_argtoi(char* arg);
 
 #ifdef __cplusplus
 }

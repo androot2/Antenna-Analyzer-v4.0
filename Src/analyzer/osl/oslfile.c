@@ -1,6 +1,7 @@
 #include <math.h>
 #include <float.h>
 #include <string.h>
+#include <stddef.h>
 #include "oslfile.h"
 #include "ff.h"
 #include "crash.h"
@@ -16,18 +17,22 @@
 
 #define OSL_SMALL_SCAN_STEP (100000)
 #define OSL_SCAN_STEP (300000)
-// result: 1499 + 4333 = 5832 scan steps (100 kHz ... 1450 MHz)
+//#define OSL_SMALL_SCAN_STEP (100000)
+//#define OSL_SCAN_STEP (300000)
 
-#define OSL_TABLES_IN_SDRAM (0)
+// result: 1499 + 6167 = 7666 scan steps (100 kHz ... 2000 MHz)
 
-#define OSL_FREQUENCY_BORDER (150000000)
+#define OSL_TABLES_IN_SDRAM (1)
+
+#define OSL_FREQUENCY_BORDER (150000000)		// 150 MHZ
 // maximal possible entries:
 #define OSL_ENTRIES ((MAX_BAND_FREQ - OSL_FREQUENCY_BORDER) / OSL_SCAN_STEP + (OSL_FREQUENCY_BORDER - BAND_FMIN) / OSL_SMALL_SCAN_STEP + 1)
 // used entries:
 #define OSL_NUM_VALID_ENTRIES ((CFG_GetParam(CFG_PARAM_BAND_FMAX) - OSL_FREQUENCY_BORDER) / OSL_SCAN_STEP + (OSL_FREQUENCY_BORDER - CFG_GetParam(CFG_PARAM_BAND_FMIN)) / OSL_SMALL_SCAN_STEP + 1)
+// X.osl until 2026-12-24 held the whole table of that time (up to 1450 MHz): 5833 points
+#define OSL_LEGACY_FULL (((1450000000ul - OSL_FREQUENCY_BORDER) / OSL_SCAN_STEP + (OSL_FREQUENCY_BORDER - BAND_FMIN) / OSL_SMALL_SCAN_STEP + 1) * sizeof(S_OSLDATA))
 #define MID_IDX ((OSL_FREQUENCY_BORDER - CFG_GetParam(CFG_PARAM_BAND_FMIN)) / OSL_SMALL_SCAN_STEP)
 
-extern void Sleep(uint32_t);
 extern void progress_cb(uint32_t new_percent);
 
 static float _nonz(float f) __attribute__((unused));
@@ -35,7 +40,7 @@ static float complex _cnonz(float complex f) __attribute__((unused));
 
 typedef float complex COMPLEX;
 
-static S_OSLDATA osl_data[OSL_ENTRIES];
+//static S_OSLDATA osl_data[OSL_ENTRIES];
 
 //Hardware error correction structure
 
@@ -68,10 +73,10 @@ typedef enum
 
 static OSL_FILE_STATUS osl_file_status = OSL_FILE_EMPTY;
 
-static OSL_ERRCORR osl_errCorr[OSL_ENTRIES] = {0};
-static S_OSLDATA osl_data[OSL_ENTRIES] = {0};
+static OSL_ERRCORR MEMATTR_OSL osl_errCorr[OSL_ENTRIES] = {0};
+static S_OSLDATA MEMATTR_OSL osl_data[OSL_ENTRIES] = {0};
 
-static float WORK_BUFF[OSL_ENTRIES * sizeof(OSL_ERRCORR) / sizeof(float)] = {0};
+static float MEMATTR_OSL WORK_BUFF[OSL_ENTRIES * sizeof(OSL_ERRCORR) / sizeof(float)] = {0};
 
 float *WORK_Ptr = &WORK_BUFF[0];
 
@@ -99,6 +104,202 @@ static const COMPLEX cmminus1 = -1.0f + 0.0fi;
 
 static int32_t OSL_LoadFromFile(void);
 
+// Calibration file header (files written since 2026-12-25): which firmware and point grid made it.
+// Files without it (older firmware) are still used when their size fits, with a note to recalibrate.
+#define CAL_MAGIC 0x4C41434Bu // "KCAL"
+#define CAL_VER 2             // 2: IQ measurement firmware
+typedef struct
+{
+    uint32_t magic;
+    uint16_t ver, kind;                // kind: CAL_HW, CAL_OSL, CAL_S21, CAL_LC
+    uint32_t fmin, fmax;               // Band FMIN / FMAX at calibration, Hz
+    uint32_t border, step_lo, step_hi; // grid: step_lo up to border, step_hi above
+    uint32_t count, esize;             // points, bytes per point
+} CAL_HDR;
+
+enum { CAL_HW, CAL_OSL, CAL_S21, CAL_LC, CAL_KINDS, CAL_RAW = -1 }; // CAL_RAW: no header
+enum { CS_NONE, CS_OK, CS_OLD, CS_BAD };                   // result of the last load
+static const char *const cal_name[CAL_KINDS] = {"HW", "OSL", "S21", "L/C"};
+static struct
+{
+    uint8_t st, warned;
+    CAL_HDR h; // header of the file (magic 0: old format)
+    char file[16];
+} s_cal[CAL_KINDS];
+static int s_calDefer; // startup: collect, then one message (OSL_ReportDefer)
+
+static CAL_HDR cal_now(int kind, UINT esize, UINT count)
+{
+    if (kind == CAL_LC) // own grid, not the band
+        return (CAL_HDR){CAL_MAGIC, CAL_VER, CAL_LC, LC_MIN_FREQ, LC_MAX_FREQ, LC_MAX_FREQ, LC_OSL_SCAN_STEP, LC_OSL_SCAN_STEP, count, esize};
+    CAL_HDR h = {CAL_MAGIC, CAL_VER, (uint16_t)kind, CFG_GetParam(CFG_PARAM_BAND_FMIN), CFG_GetParam(CFG_PARAM_BAND_FMAX),
+                 OSL_FREQUENCY_BORDER, OSL_SMALL_SCAN_STEP, OSL_SCAN_STEP, count, esize};
+    return h;
+}
+
+static void cal_fmt_f(char *buf, uint32_t f)
+{
+    if (f % 1000000)
+        sprintf(buf, "%lu kHz", (unsigned long)(f / 1000));
+    else
+        sprintf(buf, "%lu MHz", (unsigned long)(f / 1000000));
+}
+
+static int cal_fmt_range(char *buf, const CAL_HDR *h)
+{
+    char a[16], b[16];
+    cal_fmt_f(a, h->fmin);
+    cal_fmt_f(b, h->fmax);
+    return sprintf(buf, "%s - %s, %lu points", a, b, (unsigned long)h->count);
+}
+
+// One message for all calibrations that do not fit the settings (each file once per session)
+static void cal_report(void)
+{
+    char txt[320], *p = txt, kinds[24] = "";
+    int bad = 0, n = 0;
+    CAL_HDR now = cal_now(0, 0, OSL_NUM_VALID_ENTRIES);
+    for (int k = 0; k < CAL_LC; k++) // "Now" is the band: not for L/C alone
+        if ((s_cal[k].st == CS_OLD || s_cal[k].st == CS_BAD) && !s_cal[k].warned)
+        {
+            p += sprintf(p, "Now: ");
+            p += cal_fmt_range(p, &now);
+            break;
+        }
+    for (int k = 0; k < CAL_KINDS; k++)
+    {
+        if ((s_cal[k].st != CS_OLD && s_cal[k].st != CS_BAD) || s_cal[k].warned)
+            continue;
+        s_cal[k].warned = 1;
+        bad |= s_cal[k].st == CS_BAD;
+        p += sprintf(p, "%s%s %s: ", p > txt ? "\n" : "", cal_name[k], s_cal[k].file);
+        if (s_cal[k].h.magic == CAL_MAGIC)
+            p += cal_fmt_range(p, &s_cal[k].h);
+        else
+            p += sprintf(p, s_cal[k].st == CS_OLD ? "old format, used" : "old format, other settings");
+        sprintf(kinds + strlen(kinds), "%s%s", n ? " + " : "", cal_name[k]);
+        n++;
+    }
+    if (n == 0)
+        return;
+    sprintf(p, "\n%s: %s", bad ? "Calibrate again" : "Recalibration advised", kinds);
+    WARNING(bad ? "Calibration does not match" : "Old calibration files", txt);
+}
+
+void OSL_ReportDefer(int on)
+{
+    s_calDefer = on;
+    if (!on)
+        cal_report();
+}
+
+// Writes a calibration file (header + 'count' points). On error shows a warning (the data
+// stays valid in memory for this session, only the file is missing) and returns -1.
+static int osl_save(const TCHAR *path, int kind, const void *data, UINT esize, UINT count)
+{
+    FIL fp;
+    UINT bw = 0, bh = 0;
+    const UINT size = esize * count;
+    CAL_HDR h = cal_now(kind, esize, count);
+    FRESULT res = f_open(&fp, path, FA_WRITE | FA_CREATE_ALWAYS);
+    if (FR_OK == res)
+    {
+        if (kind != CAL_RAW)
+            res = f_write(&fp, &h, sizeof h, &bh);
+        if (FR_OK == res)
+            res = f_write(&fp, data, size, &bw);
+        FRESULT rc = f_close(&fp);
+        if (FR_OK == res && (bw != size || (kind != CAL_RAW && bh != sizeof h)))
+            res = FR_DENIED; // disk full
+        if (FR_OK == res)
+            res = rc;
+    }
+    if (FR_OK != res)
+    {
+        WARNINGF("Calibration not saved", "Cannot write %s (error %d).\n"
+                                          "The calibration is used until power off,\n"
+                                          "but it is not stored. Check the SD card.", path, (int)res);
+        return -1;
+    }
+    if (kind != CAL_RAW)
+    {
+        s_cal[kind].st = CS_OK;
+        s_cal[kind].h = h;
+    }
+    return 0;
+}
+
+// Reads 'count' points of a calibration file.
+// - With a header: the grid (band start, steps) must be the same and the file must have at
+//   least 'count' points (a higher Band FMAX at calibration is fine: same points first).
+// - Old format (no header): the size must be 'count' points or 'full' bytes (X.osl until 2026-12-25).
+// Otherwise its points would belong to other frequencies: not used, and a message shows the
+// settings now and in the file. Returns 0 OK, 1 no file, 2 read error or does not fit.
+static int osl_load(const TCHAR *path, int kind, void *data, UINT esize, UINT count, UINT full)
+{
+    FIL fp;
+    UINT br = 0, hb = 0;
+    const UINT size = esize * count;
+    CAL_HDR h = {0};
+    if (FR_OK != f_open(&fp, path, FA_READ | FA_OPEN_EXISTING))
+    {
+        if (kind != CAL_RAW)
+            s_cal[kind].st = CS_NONE;
+        return 1;
+    }
+    const DWORD fsize = f_size(&fp);
+    int st = CS_BAD;
+    FRESULT res = FR_OK;
+    if (kind != CAL_RAW && fsize >= sizeof h)
+        res = f_read(&fp, &h, sizeof h, &hb);
+    if (FR_OK == res && hb == sizeof h && h.magic == CAL_MAGIC)
+    {
+        const CAL_HDR n = cal_now(kind, esize, count);
+        if (h.ver == CAL_VER && h.kind == kind && h.fmin == n.fmin && h.border == n.border && h.step_lo == n.step_lo &&
+            h.step_hi == n.step_hi && h.esize == esize && h.count >= count && fsize == sizeof h + h.count * esize)
+        {
+            st = CS_OK;
+            res = f_read(&fp, data, size, &br);
+        }
+    }
+    else if (FR_OK == res && (fsize == size || (full && fsize == full)))
+    { // old format: what was read as a header is the first point(s)
+        st = CS_OLD;
+        memcpy(data, &h, hb);
+        res = f_read(&fp, (uint8_t *)data + hb, size - hb, &br);
+        br += hb;
+        memset(&h, 0, sizeof h);
+    }
+    else
+        memset(&h, 0, sizeof h);
+    f_close(&fp);
+    if (st != CS_BAD && (FR_OK != res || br != size))
+        st = CS_NONE; // read error: not used
+    if (kind == CAL_RAW)
+    {
+        if (st == CS_BAD)
+            WARNINGF("Calibration does not match", "%s was made with other\n"
+                                                   "settings. Calibrate again.", path);
+        return st == CS_OLD ? 0 : 2;
+    }
+    const char *fn = strrchr(path, '/');
+    fn = fn ? fn + 1 : path;
+    if (strcmp(s_cal[kind].file, fn) != 0 || st != s_cal[kind].st || memcmp(&h, &s_cal[kind].h, sizeof h) != 0)
+        s_cal[kind].warned = 0; // another file or another result: tell again
+    strncpy(s_cal[kind].file, fn, sizeof s_cal[kind].file - 1);
+    s_cal[kind].st = st;
+    s_cal[kind].h = h;
+    if (!s_calDefer)
+        cal_report();
+    return (st == CS_OK || st == CS_OLD) ? 0 : 2;
+}
+
+static void warn_no_osl_file(void)
+{
+    WARNING("No calibration file selected", "Select an OSL file (A, B, ...) in the\n"
+                                            "calibration menu first.");
+}
+
 uint32_t OSL_GetCalFreqByIdx(int32_t idx)
 {
     if ((idx < 0) || (idx >= OSL_NUM_VALID_ENTRIES))
@@ -107,10 +308,6 @@ uint32_t OSL_GetCalFreqByIdx(int32_t idx)
         return CFG_GetParam(CFG_PARAM_BAND_FMIN) + idx * OSL_SMALL_SCAN_STEP;
     else
         return OSL_FREQUENCY_BORDER + (idx - MID_IDX) * OSL_SCAN_STEP;
-}
-int Get_OSL_Entries(void)
-{
-    return OSL_ENTRIES;
 }
 
 //Fix by OM0IM: now returns floor instead of round in order to linearly interpolate
@@ -131,6 +328,19 @@ int GetIndexForFreq(uint32_t fhz)
     return idx;
 }
 
+//------------------------------------------------------------------------------
+static volatile int s_abort; // CANCEL touched during a calibration scan (OSL_Abort from the progress callback)
+
+void OSL_Abort(void)
+{
+    s_abort = 1;
+}
+
+int OSL_Aborted(void)
+{
+    return s_abort;
+}
+
 int32_t OSL_IsErrCorrLoaded(void)
 {
     return osl_err_loaded;
@@ -138,32 +348,24 @@ int32_t OSL_IsErrCorrLoaded(void)
 
 void OSL_LoadErrCorr(void)
 {
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
 
     osl_err_loaded = 0;
 
     sprintf(path, "%s/errcorr.osl", g_cfg_osldir);
-    res = f_open(&fp, path, FA_READ | FA_OPEN_EXISTING);
-    if (FR_OK != res)
-        return;
-    UINT br = 0;
-    res = f_read(&fp, osl_errCorr, sizeof(*osl_errCorr) * OSL_NUM_VALID_ENTRIES, &br);
-    f_close(&fp);
-    if (FR_OK != res || (sizeof(*osl_errCorr) * OSL_NUM_VALID_ENTRIES != br))
-        return;
-    osl_err_loaded = 1;
+    if (osl_load(path, CAL_HW, osl_errCorr, sizeof(*osl_errCorr), OSL_NUM_VALID_ENTRIES, 0) == 0)
+        osl_err_loaded = 1;
 }
 
 void OSL_ScanErrCorr(void (*progresscb)(uint32_t))
 {
     uint32_t i;
-    for (i = 0; i < OSL_NUM_VALID_ENTRIES; i++)
+    s_abort = 0;
+    for (i = 0; i < OSL_NUM_VALID_ENTRIES && !s_abort; i++)
     {
         uint32_t freq = OSL_GetCalFreqByIdx(i);
         GEN_SetMeasurementFreq(freq);
-        DSP_Measure(freq, 0, 0, CFG_GetParam(CFG_PARAM_OSL_NSCANS));
+        DSP_Measure(freq, 0, 0, GEN_Scans(freq, CFG_GetParam(CFG_PARAM_OSL_NSCANS)));
 
         osl_errCorr[i].mag0 = 1.0f / DSP_MeasuredDiff();
         osl_errCorr[i].phase0 = DSP_MeasuredPhase();
@@ -171,28 +373,20 @@ void OSL_ScanErrCorr(void (*progresscb)(uint32_t))
             progresscb((i * 100) / OSL_NUM_VALID_ENTRIES);
     }
     GEN_SetMeasurementFreq(0);
+    if (s_abort)
+    { // cancelled: the stored calibration again (the table is half overwritten)
+        OSL_LoadErrCorr();
+        return;
+    }
+    osl_err_loaded = 1; // valid in memory even if saving fails
     //Store to file
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
     sprintf(path, "%s/errcorr.osl", g_cfg_osldir);
     f_mkdir(g_cfg_osldir);
-    res = f_open(&fp, path, FA_WRITE | FA_CREATE_ALWAYS);
-    if (FR_OK != res)
-        CRASHF("Failed to open file %s for write: error %d", path, res);
-    UINT bw;
-    res = f_write(&fp, osl_errCorr, sizeof(*osl_errCorr) * OSL_NUM_VALID_ENTRIES, &bw);
-    if (FR_OK != res || bw != sizeof(*osl_errCorr) * OSL_NUM_VALID_ENTRIES)
-        CRASHF("Failed to write file %s: error %d", path, res);
-    f_close(&fp);
-    osl_err_loaded = 1;
+    osl_save(path, CAL_HW, osl_errCorr, sizeof(*osl_errCorr), OSL_NUM_VALID_ENTRIES);
 }
 
 //Linear interpolation; idea: OM0IM, DH1AKF
-//Reworked: interpolate between the exact calibration frequencies of idx and idx+1
-//(the previous fraction below 150 MHz was always out of range, so no correction was
-//applied; at FMAX the magnitude was multiplied by 0), never read past the last entry,
-//and take the shortest way around +/-pi when interpolating the phase.
 void OSL_CorrectErr(uint32_t fhz, float *magdif, float *phdif)
 {
     if (!osl_err_loaded)
@@ -200,32 +394,39 @@ void OSL_CorrectErr(uint32_t fhz, float *magdif, float *phdif)
     int idx = GetIndexForFreq(fhz);
     if (-1 == idx)
         return;
-    int nEntries = (int)OSL_NUM_VALID_ENTRIES;
-    if (idx >= nEntries)
-        idx = nEntries - 1;
-
-    float mag = osl_errCorr[idx].mag0;
-    float phase = osl_errCorr[idx].phase0;
-    if (idx + 1 < nEntries)
+    float correct = 0.f, v0 = 0.f, diff = 0.f, factor;
+    if (fhz >= CFG_GetParam(CFG_PARAM_BAND_FMAX))
+        correct = 0.0f;
+    else
     {
-        uint32_t f0 = OSL_GetCalFreqByIdx(idx);
-        uint32_t f1 = OSL_GetCalFreqByIdx(idx + 1);
-        if (f1 > f0 && fhz > f0)
-        {
-            float frac = (float)(fhz - f0) / (float)(f1 - f0);
-            if (frac > 1.0f)
-                frac = 1.0f;
-            mag += (osl_errCorr[idx + 1].mag0 - mag) * frac;
-            float dph = osl_errCorr[idx + 1].phase0 - phase;
-            if (dph > M_PI)
-                dph -= 2 * M_PI;
-            else if (dph < -M_PI)
-                dph += 2 * M_PI;
-            phase += dph * frac;
-        }
+        v0 = osl_errCorr[idx].mag0;
+        diff = osl_errCorr[idx + 1].mag0 - v0;
     }
-    *magdif *= mag;
-    *phdif -= phase;
+    if (idx >= MID_IDX)
+        factor = (float)(fhz - OSL_FREQUENCY_BORDER) / OSL_SCAN_STEP - (idx - MID_IDX);
+    //factor=(float)(fhz-OSL_FREQUENCY_BORDER)/OSL_SCAN_STEP;
+    else
+        factor = (float)(fhz - CFG_GetParam(CFG_PARAM_BAND_FMIN)) / OSL_SMALL_SCAN_STEP - idx; // was FMIN / step only: no HW correction below 150 MHz
+    //factor=(float)(fhz-CFG_GetParam(CFG_PARAM_BAND_FMIN)/OSL_SMALL_SCAN_STEP);
+
+    // factor -= trunc(factor);
+    if ((-1.f <= factor) && (factor <= 1.f))
+    {
+
+        *magdif *= (v0 + diff * factor);
+
+        if (fhz == CFG_GetParam(CFG_PARAM_BAND_FMAX))
+            correct = 0.0f;
+        else
+        {
+            v0 = osl_errCorr[idx].phase0;
+            diff = osl_errCorr[idx + 1].phase0 - v0;
+        }
+
+        correct = v0 + diff * factor;
+
+        *phdif -= correct;
+    }
 }
 
 //---------------------------------------------------------------------------------
@@ -293,6 +494,12 @@ float complex OSL_ParabolicInterpolation(float complex y1, float complex y2, flo
     return res;
 }
 
+float complex OSL_CubicInterpolation(float complex y0, float complex y1, float complex y2, float complex y3, float t)
+{
+    const float a = t + 1.f, b = t - 1.f, c = t - 2.f;
+    return y0 * (-t * b * c / 6.f) + y1 * (a * b * c / 2.f) + y2 * (-a * t * c / 2.f) + y3 * (a * t * b / 6.f);
+}
+
 int32_t OSL_GetSelected(void)
 {
     return (int32_t)CFG_GetParam(CFG_PARAM_OSL_SELECTED);
@@ -325,123 +532,68 @@ void OSL_Select(int32_t index)
     OSL_LoadFromFile();
 }
 
-void OSL_ScanShort(void (*progresscb)(uint32_t))
+// One standard (short / load / open) into the field at byte offset 'off' of S_OSLDATA
+static void osl_scan_std(void (*progresscb)(uint32_t), size_t off, uint32_t scannedFlag)
 {
+#define OSL_G(i) (*(COMPLEX *)((uint8_t *)&osl_data[i] + off))
     if (OSL_GetSelected() < 0)
     {
-        CRASH("OSL_ScanShort called without OSL file selected");
+        warn_no_osl_file();
+        return;
     }
 
     osl_file_status &= ~OSL_FILE_VALID;
+    s_abort = 0;
 
     int i;
-    for (i = 0; i < OSL_NUM_VALID_ENTRIES; i++)
+    for (i = 0; i < OSL_NUM_VALID_ENTRIES && !s_abort; i++)
     {
         uint32_t oslCalFreqHz = OSL_GetCalFreqByIdx(i);
         if (oslCalFreqHz == 0)
             break;
         if (i == 0)
-            DSP_Measure(oslCalFreqHz, 1, 0, CFG_GetParam(CFG_PARAM_OSL_NSCANS)); //First run is fake to let the filter stabilize
+            DSP_Measure(oslCalFreqHz, 1, 0, GEN_Scans(oslCalFreqHz, CFG_GetParam(CFG_PARAM_OSL_NSCANS))); //First run is fake to let the filter stabilize
 
-        DSP_Measure(oslCalFreqHz, 1, 0, CFG_GetParam(CFG_PARAM_OSL_NSCANS));
-
-        COMPLEX rx = DSP_MeasuredZ();
-        COMPLEX gamma = OSL_GFromZ(rx, OSL_BASE_R0);
-
-        osl_data[i].gshort = gamma;
+        DSP_Measure(oslCalFreqHz, 1, 0, GEN_Scans(oslCalFreqHz, CFG_GetParam(CFG_PARAM_OSL_NSCANS)));
+        OSL_G(i) = OSL_GFromZ(DSP_MeasuredZ(), OSL_BASE_R0);
         if (progresscb)
             progresscb((i * 100) / OSL_NUM_VALID_ENTRIES);
     }
     GEN_SetMeasurementFreq(0);
-    osl_file_status |= OSL_FILE_SCANNED_SHORT;
+    if (s_abort)
+        return; // the caller reloads the stored file
+    osl_file_status |= scannedFlag;
+#undef OSL_G
+}
+
+void OSL_ScanShort(void (*progresscb)(uint32_t))
+{
+    osl_scan_std(progresscb, offsetof(S_OSLDATA, gshort), OSL_FILE_SCANNED_SHORT);
 }
 
 void OSL_ScanLoad(void (*progresscb)(uint32_t))
 {
-    if (OSL_GetSelected() < 0)
-    {
-        CRASH("OSL_ScanLoad called without OSL file selected");
-    }
-
-    osl_file_status &= ~OSL_FILE_VALID;
-
-    int i;
-    for (i = 0; i < OSL_NUM_VALID_ENTRIES; i++)
-    {
-        uint32_t oslCalFreqHz = OSL_GetCalFreqByIdx(i);
-        if (oslCalFreqHz == 0)
-            break;
-        if (i == 0)
-            DSP_Measure(oslCalFreqHz, 1, 0, CFG_GetParam(CFG_PARAM_OSL_NSCANS)); //First run is fake to let the filter stabilize
-
-        DSP_Measure(oslCalFreqHz, 1, 0, CFG_GetParam(CFG_PARAM_OSL_NSCANS));
-
-        COMPLEX rx = DSP_MeasuredZ();
-        COMPLEX gamma = OSL_GFromZ(rx, OSL_BASE_R0);
-
-        osl_data[i].gload = gamma;
-        if (progresscb)
-            progresscb((i * 100) / OSL_NUM_VALID_ENTRIES);
-    }
-    GEN_SetMeasurementFreq(0);
-    osl_file_status |= OSL_FILE_SCANNED_LOAD;
+    osl_scan_std(progresscb, offsetof(S_OSLDATA, gload), OSL_FILE_SCANNED_LOAD);
 }
 
 void OSL_ScanOpen(void (*progresscb)(uint32_t))
 {
-    if (OSL_GetSelected() < 0)
-    {
-        CRASH("OSL_ScanOpen called without OSL file selected");
-    }
-
-    osl_file_status &= ~OSL_FILE_VALID;
-
-    int i;
-    for (i = 0; i < OSL_NUM_VALID_ENTRIES; i++)
-    {
-        uint32_t oslCalFreqHz = OSL_GetCalFreqByIdx(i);
-        if (oslCalFreqHz == 0)
-            break;
-        if (i == 0)
-            DSP_Measure(oslCalFreqHz, 1, 0, CFG_GetParam(CFG_PARAM_OSL_NSCANS)); //First run is fake to let the filter stabilize
-
-        DSP_Measure(oslCalFreqHz, 1, 0, CFG_GetParam(CFG_PARAM_OSL_NSCANS));
-
-        COMPLEX rx = DSP_MeasuredZ();
-        COMPLEX gamma = OSL_GFromZ(rx, OSL_BASE_R0);
-
-        osl_data[i].gopen = gamma;
-        if (progresscb)
-            progresscb((i * 100) / OSL_NUM_VALID_ENTRIES);
-    }
-    GEN_SetMeasurementFreq(0);
-    osl_file_status |= OSL_FILE_SCANNED_OPEN;
+    osl_scan_std(progresscb, offsetof(S_OSLDATA, gopen), OSL_FILE_SCANNED_OPEN);
 }
 
 static void OSL_StoreFile(void)
 {
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
 
     if ((-1 == OSL_GetSelected()) || (osl_file_status != OSL_FILE_VALID))
         return;
     sprintf(path, "%s/%s.osl", g_cfg_osldir, OSL_GetSelectedName());
     f_mkdir(g_cfg_osldir);
-    res = f_open(&fp, path, FA_WRITE | FA_CREATE_ALWAYS);
-    if (FR_OK != res)
-        CRASHF("Failed to open file %s for write: error %d", path, res);
-    UINT bw;
-    res = f_write(&fp, osl_data, sizeof(osl_data), &bw);
-    if (FR_OK != res || bw != sizeof(osl_data))
-        CRASHF("Failed to write file %s: error %d", path, res);
-    f_close(&fp);
+    osl_save(path, CAL_OSL, osl_data, sizeof(*osl_data), OSL_NUM_VALID_ENTRIES);
 }
 
 static int32_t OSL_LoadFromFile(void)
 {
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
     if (-1 == OSL_GetSelected())
     {
@@ -453,29 +605,14 @@ static int32_t OSL_LoadFromFile(void)
     osl_file_loaded = OSL_GetSelected(); //It's OK here, at least we tried to load it
 
     sprintf(path, "%s/%s.osl", g_cfg_osldir, OSL_GetSelectedName());
-    res = f_open(&fp, path, FA_READ | FA_OPEN_EXISTING);
-    if (FR_OK != res)
+    const int lr = osl_load(path, CAL_OSL, osl_data, sizeof(*osl_data), OSL_NUM_VALID_ENTRIES, OSL_LEGACY_FULL);
+    if (lr != 0)
     {
         osl_file_status = OSL_FILE_EMPTY;
-        return 1;
-    }
-    UINT br = 0;
-    res = f_read(&fp, osl_data, sizeof(*osl_data) * OSL_NUM_VALID_ENTRIES, &br);
-    f_close(&fp);
-    if (FR_OK != res || (sizeof(*osl_data) * OSL_NUM_VALID_ENTRIES != br))
-    {
-        osl_file_status = OSL_FILE_EMPTY;
-        return 2;
+        return lr;
     }
     osl_file_status = OSL_FILE_VALID;
     return 0;
-}
-
-//for using other source file, without flush
-int32_t OSL_ChangeCurrentOSL(int oslIndex)
-{
-    CFG_SetParam(CFG_PARAM_OSL_SELECTED, 1);
-    return OSL_LoadFromFile();
 }
 
 //Calculate OSL correction coefficients and write to flash in place of original values
@@ -483,12 +620,14 @@ void OSL_Calculate(void)
 {
     if (OSL_GetSelected() < 0)
     {
-        CRASH("OSL_Calculate called without OSL file selected");
+        warn_no_osl_file();
+        return;
     }
 
     if ((osl_file_status & OSL_FILE_SCANNED_ALL) != OSL_FILE_SCANNED_ALL)
     {
-        CRASH("OSL_Calculate called without scanning all loads");
+        WARNING("Calibration incomplete", "Measure SHORT, LOAD and OPEN first,\nthen save.");
+        return;
     }
 
     float r = (float)CFG_GetParam(CFG_PARAM_OSL_RLOAD);
@@ -617,7 +756,14 @@ static float complex OSL_CorrectG(uint32_t fhz, float complex gMeasured)
             oslData.de = (osl_data[i + 1].de - osl_data[i].de) * prop + osl_data[i].de;
         }
     }
-    if (k == 0)
+    if (k == 0 && CFG_GetParam(CFG_PARAM_CUBIC) && i + 2 < (int)OSL_NUM_VALID_ENTRIES)
+    { // 4 equally spaced points i-1 .. i+2 (the 150 MHz step change and the ends are linear above)
+        const float t = (float)(fhz - fr1) / (float)(OSL_GetCalFreqByIdx(i + 1) - fr1);
+        oslData.e00 = OSL_CubicInterpolation(osl_data[i - 1].e00, osl_data[i].e00, osl_data[i + 1].e00, osl_data[i + 2].e00, t);
+        oslData.e11 = OSL_CubicInterpolation(osl_data[i - 1].e11, osl_data[i].e11, osl_data[i + 1].e11, osl_data[i + 2].e11, t);
+        oslData.de = OSL_CubicInterpolation(osl_data[i - 1].de, osl_data[i].de, osl_data[i + 1].de, osl_data[i + 2].de, t);
+    }
+    else if (k == 0)
     { //We have three OSL points near fhz, thusly using parabolic interpolation
         float f1, f2, f3;
         f1 = (float)OSL_GetCalFreqByIdx(i - 1);
@@ -681,8 +827,6 @@ int32_t OSL_IsTXCorrLoaded(void)
 
 void OSL_LoadTXCorr(void)
 {
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
 
     osl_tx_loaded = 0;
@@ -692,38 +836,49 @@ void OSL_LoadTXCorr(void)
     WORK_Ptr = &WORK_BUFF[0];
 
     sprintf(path, "%s/txcorr.osl", g_cfg_osldir);
-    res = f_open(&fp, path, FA_READ | FA_OPEN_EXISTING);
-    if (FR_OK != res)
-        return;
-    UINT br = 0;
-    res = f_read(&fp, osl_txCorr, sizeof(OSL_ERRCORR) * OSL_NUM_VALID_ENTRIES, &br);
-    f_close(&fp);
-    if (FR_OK != res || (sizeof(OSL_ERRCORR) * OSL_NUM_VALID_ENTRIES != br))
+    if (osl_load(path, CAL_S21, osl_txCorr, sizeof(OSL_ERRCORR), OSL_NUM_VALID_ENTRIES, 0) != 0)
         return;
     osl_tx_loaded = 1;
     WorkBuffMode = 2;
 }
 
-void OSL_ScanTXCorr(void (*progresscb)(uint32_t))
+// Returns 0 on success, -1 when there is no signal (calibration cancelled)
+int32_t OSL_ScanTXCorr(void (*progresscb)(uint32_t))
 {
     uint32_t i;
     float trackCalValue;
 
     WorkBuffMode = 2;
+    osl_tx_loaded = 0; // the buffer is being overwritten
     osl_txCorr = (OSL_ERRCORR *)&WORK_BUFF[0];
     S21progress_cb(0);
 
     CLK2_drive = 0; // CLK2: 2mA => -4 dBm   ((8 mA => +5 dBm ))
+    s_abort = 0;
 
     for (i = 0; i < OSL_NUM_VALID_ENTRIES; i++)
     {
         uint32_t freq = OSL_GetCalFreqByIdx(i);
+        if (s_abort)
+        { // cancelled: nothing saved, the stored file is loaded again when needed
+            GEN_SetMeasurementFreq(0);
+            CLK2_drive = 3;
+            WorkBuffMode = 0;
+            return -2;
+        }
 
         trackCalValue = DSP_MeasureTrack(freq, 0, 0, 2); //TX Via S2
 
         if (trackCalValue < 0.0000001) // was 0.3
         {
-            CRASH("No signal");
+            GEN_SetMeasurementFreq(0);
+            CLK2_drive = 3;   // back to the normal +5 dBm
+            WorkBuffMode = 0; // force reloading the stored file (if any)
+            WARNINGF("No signal", "No S21 signal at %lu kHz.\n"
+                                  "Connect the S21 output to the input\n"
+                                  "and start the calibration again.",
+                     (unsigned long)(freq / 1000));
+            return -1;
         }
 
         osl_txCorr[i].val0 = trackCalValue;
@@ -732,6 +887,7 @@ void OSL_ScanTXCorr(void (*progresscb)(uint32_t))
         S21progress_cb((i * 100) / OSL_NUM_VALID_ENTRIES);
     }
     GEN_SetMeasurementFreq(0);
+    return 0;
 }
 
 void OSL_ScanTXAttenuator(void (*progresscb)(uint32_t))
@@ -741,10 +897,18 @@ void OSL_ScanTXAttenuator(void (*progresscb)(uint32_t))
     S21progress_cb(0);
 
     CLK2_drive = 0; // CLK2: 2 mA => -4 dBm
+    s_abort = 0;
 
     for (i = 0; i < OSL_NUM_VALID_ENTRIES; i++)
     {
         uint32_t freq = OSL_GetCalFreqByIdx(i);
+        if (s_abort)
+        { // cancelled: nothing saved
+            GEN_SetMeasurementFreq(0);
+            CLK2_drive = 3;
+            WorkBuffMode = 0;
+            return;
+        }
 
         osl_txCorr[i].valAtt = DSP_MeasureTrack(freq, 0, 0, 2);
 
@@ -759,23 +923,14 @@ void OSL_ScanTXAttenuator(void (*progresscb)(uint32_t))
 void SaveS21CorrToFile(void)
 {
     GEN_SetMeasurementFreq(0);
+    // Valid in memory even if saving fails
+    osl_tx_loaded = 1;
+    WorkBuffMode = 2;
     //Store to file
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
     sprintf(path, "%s/txcorr.osl", g_cfg_osldir);
     f_mkdir(g_cfg_osldir);
-    res = f_open(&fp, path, FA_WRITE | FA_CREATE_ALWAYS);
-    if (FR_OK != res)
-        CRASHF("Failed to open file %s for write: error %d", path, res);
-
-    UINT bw;
-    res = f_write(&fp, osl_txCorr, sizeof(OSL_ERRCORR) * OSL_NUM_VALID_ENTRIES, &bw);
-    if (FR_OK != res || bw != sizeof(OSL_ERRCORR) * OSL_NUM_VALID_ENTRIES)
-        CRASHF("Failed to write file %s: error %d", path, res);
-    f_close(&fp);
-    osl_tx_loaded = 1;
-    WorkBuffMode = 2;
+    osl_save(path, CAL_S21, osl_txCorr, sizeof(OSL_ERRCORR), OSL_NUM_VALID_ENTRIES);
 }
 
 //-----------------------------------------------------------------------------
@@ -816,7 +971,8 @@ void LC_OSL_ScanShort(void)
 {
     if (LC_OSL_GetSelected() < 0)
     {
-        CRASH("LC Meter for OSL_ScanShort called without OSL file selected");
+        WARNING("No LC calibration file selected", "Select an LC calibration file first.");
+        return;
     }
 
     WorkBuffMode = 0;
@@ -849,7 +1005,8 @@ void LC_OSL_ScanLoad(void)
 {
     if (LC_OSL_GetSelected() < 0)
     {
-        CRASH("LC Meter for OSL_ScanShort called without OSL file selected");
+        WARNING("No LC calibration file selected", "Select an LC calibration file first.");
+        return;
     }
 
     WorkBuffMode = 0;
@@ -879,7 +1036,8 @@ void LC_OSL_ScanOpen(void)
 {
     if (LC_OSL_GetSelected() < 0)
     {
-        CRASH("LC Meter for OSL_ScanShort called without OSL file selected");
+        WARNING("No LC calibration file selected", "Select an LC calibration file first.");
+        return;
     }
 
     int i;
@@ -918,8 +1076,6 @@ const char *LC_OSL_GetSelectedName(void)
 
 static void LC_OSL_StoreFile(void)
 {
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
 
     WorkBuffMode = 0;
@@ -927,21 +1083,12 @@ static void LC_OSL_StoreFile(void)
     //    return;
     sprintf(path, "%s/%s.lc", g_cfg_osldir, LC_OSL_GetSelectedName());
     f_mkdir(g_cfg_osldir);
-    res = f_open(&fp, path, FA_WRITE | FA_CREATE_ALWAYS);
-    if (FR_OK != res)
-        CRASHF("Failed to open file %s for write: error %d", path, res);
-    UINT bw;
-    res = f_write(&fp, lc_osl_data, sizeof(*lc_osl_data) * LC_OSL_ENTRIES, &bw);
-    if (FR_OK != res || bw != sizeof(*lc_osl_data) * LC_OSL_ENTRIES)
-        CRASHF("Failed to write file %s: error %d", path, res);
-    f_close(&fp);
-    WorkBuffMode = 3;
+    osl_save(path, CAL_LC, lc_osl_data, sizeof(*lc_osl_data), LC_OSL_ENTRIES);
+    WorkBuffMode = 3; // valid in memory even if saving failed
 }
 
 int32_t LC_OSL_LoadFromFile(void)
 {
-    FRESULT res;
-    FIL fp;
     TCHAR path[64];
 
     osl_lc_loaded = 0;
@@ -955,21 +1102,12 @@ int32_t LC_OSL_LoadFromFile(void)
     //osl_file_loaded = OSL_GetSelected(); //It's OK here, at least we tried to load it
 
     sprintf(path, "%s/%s.lc", g_cfg_osldir, LC_OSL_GetSelectedName());
-    res = f_open(&fp, path, FA_READ | FA_OPEN_EXISTING);
-    if (FR_OK != res)
-    {
-        lc_cal_status = 0;
-        return 1;
-    }
-
     WorkBuffMode = 0;
-    UINT br = 0;
-    res = f_read(&fp, lc_osl_data, sizeof(*lc_osl_data) * LC_OSL_ENTRIES, &br);
-    f_close(&fp);
-    if (FR_OK != res || (sizeof(*lc_osl_data) * LC_OSL_ENTRIES != br))
+    const int lr = osl_load(path, CAL_LC, lc_osl_data, sizeof(*lc_osl_data), LC_OSL_ENTRIES, 0);
+    if (lr != 0)
     {
         lc_cal_status = 0;
-        return 2;
+        return lr;
     }
     lc_cal_status = 0x80;
     osl_lc_loaded = 1;
@@ -983,7 +1121,8 @@ void LC_OSL_Calculate(void)
 {
     if (LC_OSL_GetSelected() < 0)
     {
-        CRASH("LC Meter for OSL_ScanShort called without OSL file selected");
+        WARNING("No LC calibration file selected", "Select an LC calibration file first.");
+        return;
     }
 
     //ianlee

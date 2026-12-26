@@ -36,6 +36,8 @@
   ******************************************************************************
   */
 
+#define AUDIO_I2C_ADDRESS      ((uint16_t)0x34)
+
 /* Define to prevent recursive inclusion -------------------------------------*/
 #ifndef __WM8994_H
 #define __WM8994_H
@@ -152,6 +154,7 @@ uint32_t wm8994_Pause(uint16_t DeviceAddr);
 uint32_t wm8994_Resume(uint16_t DeviceAddr);
 uint32_t wm8994_Stop(uint16_t DeviceAddr, uint32_t Cmd);
 uint32_t wm8994_SetVolume(uint16_t DeviceAddr, uint8_t Volume);
+uint32_t wm8994_SetGain(float gain);
 uint32_t wm8994_SetMute(uint16_t DeviceAddr, uint32_t Cmd);
 uint32_t wm8994_SetOutputMode(uint16_t DeviceAddr, uint8_t Output);
 uint32_t wm8994_SetFrequency(uint16_t DeviceAddr, uint32_t AudioFreq);

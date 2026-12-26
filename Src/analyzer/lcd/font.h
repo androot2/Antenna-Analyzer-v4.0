@@ -15,7 +15,7 @@ extern "C" {
 
 typedef enum
 {
-    FONT_FRAN, FONT_FRANBIG, FONT_CONSBIG, FONT_SDIGITS, FONT_BDIGITS, FONT_MENUS
+    FONT_FRAN, FONT_FRANBIG, FONT_CONSBIG, FONT_SDIGITS, FONT_BDIGITS
 } FONTS;
 
 
@@ -25,7 +25,6 @@ int FONT_Print(FONTS fnt, LCDColor fg, LCDColor bg, uint16_t x, uint16_t y, cons
 void FONT_SetAttributes(FONTS fnt, LCDColor fg, LCDColor bg);
 int FONT_Printf(uint16_t x, uint16_t y, const char *fmt, ...);
 int FONT_GetStrPixelWidth(FONTS fnt, const char* pStr);
-void FONT_ClearLine(FONTS fnt, LCDColor bg, uint16_t y0);
 void FONT_ClearHalfLine(FONTS fnt, LCDColor bg, uint16_t y0);// WK
 uint16_t FONT_GetHeight(FONTS fnt);
 int FONT_Write_RightAlign(FONTS fnt, LCDColor fg, LCDColor bg, uint16_t x, uint16_t y, uint16_t x2, const char* pStr);

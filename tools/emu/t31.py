@@ -1,0 +1,6 @@
+exec(open('t30.py').read().split("def link(q)")[0])
+print('param', e.call('CFG_GetParam',(HTTP_ID,),quiet=True))
+e.call('NET_Poll',(),tmo=20)
+print('state', e.var('s_state'), 'status', e.cstr(e.sym['s_status']), 'active', e.call('NET_IsActive',quiet=True))
+e.call('Sleep',(10,),tmo=20)
+print('tick', e.tick)

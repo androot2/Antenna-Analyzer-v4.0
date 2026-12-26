@@ -14,8 +14,8 @@
 #include "LCD.h"
 #include "font.h"
 #include "touch.h"
-#include "hit.h"
-#include "textbox.h"
+#include "ui.h"
+#include "main.h"
 #include "dsp.h"
 #include "gen.h"
 #include "stm32f746xx.h"
@@ -29,9 +29,8 @@
 #include "panfreq.h"
 #include "panvswr2.h"
 #include "bitmaps/bitmaps.h"
+#include "sound.h"
 
-extern void Sleep(uint32_t ms);
-extern void TRACK_Beep(int duration);
 //==============================================================================
 static uint8_t MeasRqExit = 0;
 static uint8_t MeasRedrawWindow = 0;
@@ -47,50 +46,19 @@ static unsigned int freqOld = 0;
 #define SCAN_ORIGIN_X 20
 #define SCAN_ORIGIN_Y 209
 
-uint8_t seconds; // W.Kiefer
 
 static void ShowF()
 {
     char str[50];
-    uint8_t i, j;
     unsigned int freq = (unsigned int)(CFG_GetParam(CFG_PARAM_MEAS_F) / 1000);
     if (freqOld == freq)
         return;
     freqOld = freq;
-    sprintf(str, "F: %u MHz        ", freq);
-    if (freq > 999)
-    { // WK
-        for (i = 3; i < 10; i++)
-        {
-            if (str[i] == ' ')
-                break; // search space before "kHz"
-        }
-        for (j = i + 3; j > i - 4; j--)
-        {
-            str[j + 1] = str[j];
-        }
-        str[i - 3] = '.';
-        str[i + 5] = 0;
-    }
+    sprintf(str, "F: %u.%03u MHz", freq / 1000, freq % 1000); // freq in kHz
 
     LCD_FillRect(LCD_MakePoint(80, 35), LCD_MakePoint(214, 72), BackGrColor);
     FONT_Write(FONT_FRANBIG, LCD_RGB(255, 127, 39), BackGrColor, 0, 36, str); // WK
     GEN_SetMeasurementFreq(CFG_GetParam(CFG_PARAM_MEAS_F));
-}
-
-void MeasureFrequency(void)
-{
-    char strfreq[32];
-
-    if (TimeFlag >= 999)
-    { //test, if timer interrupt is working
-        TimeFlag = 0;
-        seconds++;
-        sprintf(strfreq, "Frequ: %u kHz ", (unsigned int)(Timer5Value));
-        FONT_Write(FONT_FRAN, TextColor, BackGrColor, 280, 230, strfreq);
-        sprintf(strfreq, "Runtime: %d s", seconds);
-        FONT_Write(FONT_FRAN, TextColor, BackGrColor, 280, 250, strfreq);
-    }
 }
 
 void MEASUREMENT_ParSerial(void)
@@ -100,8 +68,7 @@ void MEASUREMENT_ParSerial(void)
     else
         parallel = 1;
     MeasRedrawWindow = 1;
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
 }
 
 void DrawSmallSmith(int X0, int Y0, int R, float complex rx)
@@ -114,9 +81,9 @@ void DrawSmallSmith(int X0, int Y0, int R, float complex rx)
     { //Print LC match
         X0 = X0 - R - 20;
         Y0 -= R;
-        FONT_Print(FONT_FRAN, LCD_PURPLE, LCD_BLACK, X0, Y0, "  LC match for SRC Z0 = %d Ohm", CFG_GetParam(CFG_PARAM_R0));
+        FONT_Print(FONT_FRAN, Color1, BackGrColor, X0, Y0, "  LC match for SRC Z0 = %d Ohm", CFG_GetParam(CFG_PARAM_R0));
         Y0 += FONT_GetHeight(FONT_FRAN) + 4;
-        FONT_Write(FONT_FRAN, LCD_WHITE, LCD_BLACK, X0, Y0, "SrcParallel       Serial     LoadParallel");
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, X0, Y0, "SrcParallel       Serial     LoadParallel");
         Y0 += FONT_GetHeight(FONT_FRAN) + 4;
         MATCH_Calc(X0, Y0, rx);
         return;
@@ -171,7 +138,7 @@ void Scan500(int i, int k)
     {
         GEN_SetMeasurementFreq(fq);
         Sleep(2); // was 10
-        DSP_Measure(fq, 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
+        DSP_Measure(fq, 1, 1, GEN_Scans(fq, CFG_GetParam(CFG_PARAM_MEAS_NSCANS)));
         RX = zFine500[5 * i + k] = DSP_MeasuredZ();
         vswr500[5 * i + k] = DSP_CalcVSWR(RX);
     }
@@ -197,11 +164,11 @@ static void MeasurementModeDraw(DSP_RX rx)
     if (r > 0.05)
         rp = r + im * (im / r);
     else
-        rp = 10000.0f;
+        rp = 10000.0;
     if (im * im > 0.0025)
         xp = im + r * (r / im);
     else
-        xp = 10000.0f;
+        im = 10000.0;
     if (parallel == 1)
     {
         r = rp;
@@ -210,7 +177,7 @@ static void MeasurementModeDraw(DSP_RX rx)
     char str[40] = "";
     MeasMagDif = DSP_MeasuredDiffdB();
     sprintf(str, "Magnitude diff %.2f dB     ", MeasMagDif);
-    LCD_FillRect(LCD_MakePoint(1, 62), LCD_MakePoint(260, 151), BackGrColor);
+    UI_Box(1, 64, 274, 90, BackGrColor, UI_EDGE, 1);
     if (parallel == 1)
     {
         if (r >= 5000.0f)
@@ -250,14 +217,14 @@ static void MeasurementModeDraw(DSP_RX rx)
             sprintf(&str[strlen(str)], "Xs: %.2f", im);
     }
 
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 4, 92, str);
+    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 8, 93, str);
 
     //    FONT_ClearHalfLine(FONT_FRANBIG, BackGrColor, 62);
     if (VSWR > 100.0)
         sprintf(str, "VSWR: %.0f (Z0 %d)", VSWR, (int)CFG_GetParam(CFG_PARAM_R0));
     else
         sprintf(str, "VSWR: %.1f (Z0 %d)   ", VSWR, (int)CFG_GetParam(CFG_PARAM_R0));
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 4, 63, str);
+    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 8, 65, str);
 
     if (im >= 0)
     {
@@ -296,9 +263,8 @@ static void MeasurementModeDraw(DSP_RX rx)
                 sprintf(str, "Cs out of range");
         }
     }
-    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 4, 122, str);
+    FONT_Write(FONT_FRANBIG, Color1, BackGrColor, 8, 121, str);
 
-    LCD_Rectangle(LCD_MakePoint(1, 65), LCD_MakePoint(274, 152), TextColor);
     //Calculated matched cable loss at this frequency
     FONT_ClearHalfLine(FONT_FRAN, BackGrColor, 158);
     float ga = cabsf(OSL_GFromZ(rx, CFG_GetParam(CFG_PARAM_R0))); //G amplitude
@@ -414,8 +380,7 @@ static void MEASUREMENT_SmithMatch(void)
 {
     isMatch = !isMatch;
     MeasRedrawWindow = 1;
-    while (TOUCH_IsPressed())
-        ; // WK
+    TOUCH_WaitRelease(); // WK
     Sleep(10);
 }
 
@@ -424,10 +389,10 @@ static BANDSPAN pBs1;
 
 static void MEASUREMENT_SetFreq(void)
 {
-    //    while(TOUCH_IsPressed()); WK
+    //    TOUCH_WaitRelease(); WK
     fx = CFG_GetParam(CFG_PARAM_MEAS_F);
     fxkHz = fx / 1000;
-    if (PanFreqWindow(&fxkHz, &pBs1))
+    if (PanFreqWindow(&fxkHz, &pBs1, false))
     {
         //Span or frequency has been changed
         CFG_SetParam(CFG_PARAM_MEAS_F, fxkHz * 1000);
@@ -439,6 +404,8 @@ static void MEASUREMENT_SetFreq(void)
     Sleep(200);
 }
 
+static void DrawBottomButtons(void);
+
 static void MEASUREMENT_Screenshot(void)
 {
     char *fname = 0;
@@ -448,50 +415,61 @@ static void MEASUREMENT_Screenshot(void)
         return;
 
     SCREENSHOT_DeleteOldest();
+    LCD_FillRect(LCD_MakePoint(0, 236), LCD_MakePoint(276, 271), BackGrColor); // date and file name instead of the buttons
     Date_Time_Stamp();
     if (CFG_GetParam(CFG_PARAM_SCREENSHOT_FORMAT))
         SCREENSHOT_SavePNG(fname);
     else
         SCREENSHOT_Save(fname);
+    LCD_FillRect(LCD_MakePoint(0, 236), LCD_MakePoint(479, 271), BackGrColor);
+    UI_Box(277, 90, 203, 182, BackGrColor, UI_EDGE, 1);
+    DrawBottomButtons();
+    MeasRedrawWindow = 1; // draws the chart again
 }
 
-static const struct HitRect MeasHitArr[] = // Set frequency...
-    {
-        //        x0,  y0, width, height, callback
-        HITRECT(1, 236, 80, 35, MEASUREMENT_Exit),
-        HITRECT(80, 236, 100, 35, MEASUREMENT_SetFreq),
-        HITRECT(180, 236, 100, 35, MEASUREMENT_Screenshot),
-        HITRECT(1, 1, 80, 35, MEASUREMENT_FDecr_500k),
-        HITRECT(80, 1, 80, 35, MEASUREMENT_FDecr_100k),
-        HITRECT(160, 1, 80, 35, MEASUREMENT_FDecr_10k),
-        HITRECT(240, 1, 80, 35, MEASUREMENT_FIncr_10k),
-        HITRECT(320, 1, 80, 35, MEASUREMENT_FIncr_100k),
-        HITRECT(400, 1, 79, 35, MEASUREMENT_FIncr_500k),
-        HITRECT(278, 90, 201, 181, MEASUREMENT_SmithMatch),
-        HITRECT(278, 58, 100, 34, MEASUREMENT_SmithMatch),
-        HITRECT(1, 63, 244, 89, MEASUREMENT_ParSerial),
-        HITEND};
+// The first six buttons are the frequency steps at the top, see DrawHeader()
+#define SMALL_BTN(x0, y0, width, height, txt) \
+    {.x = (x0) + 1, .y = (y0) + 1, .w = (width) - 2, .h = (height) - 2, .label = (txt), .flags = UI_F_CENTER | UI_F_SMALL}
+#define FREQ_STEP_BTNS                                                        \
+    SMALL_BTN(0, 0, 80, 35, "-500 kHz"), SMALL_BTN(80, 0, 80, 35, "-100 kHz"),   \
+        SMALL_BTN(160, 0, 80, 35, "-10 kHz"), SMALL_BTN(240, 0, 80, 35, "+10 kHz"), \
+        SMALL_BTN(320, 0, 80, 35, "+100 kHz"), SMALL_BTN(400, 0, 80, 35, "+500 kHz")
+#define FREQ_STEP_ACTS                                                      \
+    MEASUREMENT_FDecr_500k, MEASUREMENT_FDecr_100k, MEASUREMENT_FDecr_10k, \
+        MEASUREMENT_FIncr_10k, MEASUREMENT_FIncr_100k, MEASUREMENT_FIncr_500k
 
-void DrawHeader(void)
+#define MEAS_NBTN 12
+static UI_Button_t MeasBtn[MEAS_NBTN] = {
+    FREQ_STEP_BTNS,
+    UI_AREA_BTN(0, 236, 72, 36, "EXIT"),
+    UI_AREA_BTN(72, 236, 102, 36, "FREQ"),
+    UI_AREA_BTN(174, 236, 102, 36, "SNAP"),
+    SMALL_BTN(278, 58, 100, 31, "LC MATCH"),                       // label set in the loop
+    {.x = 278, .y = 90, .w = 201, .h = 181, .flags = UI_F_HIDDEN}, // Smith chart
+    {.x = 1, .y = 63, .w = 244, .h = 89, .flags = UI_F_HIDDEN},    // parallel / serial
+};
+static void (*const MeasAct[MEAS_NBTN])(void) = {
+    FREQ_STEP_ACTS, MEASUREMENT_Exit, MEASUREMENT_SetFreq, MEASUREMENT_Screenshot,
+    MEASUREMENT_SmithMatch, MEASUREMENT_SmithMatch, MEASUREMENT_ParSerial};
+
+// A tap on the measurement window: 1 if a button was hit (and its action run)
+static int MeasHit(LCDPoint pt)
 {
-    //Draw Top Menu
-    LCD_DrawBitmap(LCD_MakePoint(0, 0), imgbtn_empty80, imgbtn_empty80_size);
-    LCD_DrawBitmap(LCD_MakePoint(80, 0), imgbtn_empty80, imgbtn_empty80_size);
-    LCD_DrawBitmap(LCD_MakePoint(160, 0), imgbtn_empty80, imgbtn_empty80_size);
-    LCD_DrawBitmap(LCD_MakePoint(240, 0), imgbtn_empty80, imgbtn_empty80_size);
-    LCD_DrawBitmap(LCD_MakePoint(320, 0), imgbtn_empty80, imgbtn_empty80_size);
-    LCD_DrawBitmap(LCD_MakePoint(398, 0), imgbtn_empty80, imgbtn_empty80_size);
-    LCD_Rectangle(LCD_MakePoint(0, 32), LCD_MakePoint(479, 33), LCD_RGB(200, 200, 200));
-    LCD_Rectangle(LCD_MakePoint(478, 0), LCD_MakePoint(479, 33), LCD_RGB(200, 200, 200));
+    const int i = UI_HitHeld(MeasBtn, MEAS_NBTN, pt);
+    if (i < 0)
+        return 0;
+    MeasAct[i]();
+    return 1;
+}
 
-//#define FREQ_FONT_COLOR LCD_RGB(2, 16, 77)
-#define FREQ_FONT_COLOR LCD_RGB(253, 229, 227)
-    FONT_Write(FONT_FRAN, FREQ_FONT_COLOR, 1, 0 + 10, 10, "-500 kHz ");
-    FONT_Write(FONT_FRAN, FREQ_FONT_COLOR, 1, 80 + 10, 10, "-100 kHz ");
-    FONT_Write(FONT_FRAN, FREQ_FONT_COLOR, 1, 160 + 10, 10, " -10 kHz ");
-    FONT_Write(FONT_FRAN, FREQ_FONT_COLOR, 1, 240 + 10, 10, " +10 kHz ");
-    FONT_Write(FONT_FRAN, FREQ_FONT_COLOR, 1, 320 + 10, 10, "+100 kHz ");
-    FONT_Write(FONT_FRAN, FREQ_FONT_COLOR, 1, 400 + 10, 10, "+500 kHz ");
+static void DrawBottomButtons(void)
+{
+    UI_DrawButtons(&MeasBtn[6], 3);
+}
+
+static void DrawHeader(void)
+{
+    UI_DrawButtons(MeasBtn, 6);
 }
 
 //Measurement mode window. To change it to VSWR tap the lower part of display.
@@ -523,8 +501,7 @@ void Single_Frequency_Proc(void)
 
     //Load saved middle frequency value from BKUP registers 2, 3
     //to MeasurementFreq
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     fbkup = CFG_GetParam(CFG_PARAM_MEAS_F);
     if (!(fbkup >= BAND_FMIN &&
           fbkup <= CFG_GetParam(CFG_PARAM_BAND_FMAX) &&
@@ -535,45 +512,29 @@ void Single_Frequency_Proc(void)
     }
 
     LCD_FillRect(LCD_MakePoint(1, 1), LCD_MakePoint(479, 271), BackGrColor); // Graph rectangle
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 120, 60, "Single Frequency Mode");
-    Sleep(1000);
-    LCD_FillRect(LCD_MakePoint(120, 60), LCD_MakePoint(479, 140), BackGrColor); // Graph rectangle
     if (-1 == OSL_GetSelected())
     {
         FONT_Write(FONT_FRANBIG, LCD_RED, BackGrColor, 80, 120, "No calibration file selected!");
         Sleep(200);
     }
 
-    //Changed Buttons Layout to Bitmap style for Users request
-    //KD8CEC
-    //Draw Bottom Menu (Main Menu)
-    LCD_DrawBitmap(LCD_MakePoint(0, 236), imgbtn_home2, imgbtn_home2_size);
-    LCD_DrawBitmap(LCD_MakePoint(78, 236), imgbtn_empty2, imgbtn_empty2_size);
-    FONT_Write(FONT_FRAN, TextColor, 0, 80 + 10, 235 + 10, "Set Frequency");
-    LCD_DrawBitmap(LCD_MakePoint(176, 236), imgbtn_empty2, imgbtn_empty2_size);
-    FONT_Write(FONT_FRAN, TextColor, 0, 180 + 10, 235 + 10, "Save Snapshot");
-    LCD_Rectangle(LCD_MakePoint(0, 269), LCD_MakePoint(275, 270), LCD_RGB(200, 200, 200));
-    LCD_Rectangle(LCD_MakePoint(274, 237), LCD_MakePoint(275, 270), LCD_RGB(200, 200, 200));
-
+    DrawBottomButtons();
     DrawHeader();
-    //Draw Smitchchart area
-    LCD_Rectangle(LCD_MakePoint(277, 90), LCD_MakePoint(479, 271), LCD_RGB(150, 150, 150));
-    LCD_Rectangle(LCD_MakePoint(277, 65), LCD_MakePoint(277 + 99 - 1, 58 + 30 - 1), LCD_RGB(150, 150, 150));
+    //Smith chart area
+    UI_Box(277, 90, 203, 182, BackGrColor, UI_EDGE, 1);
 
     freqOld = 0; //to ensure that frequency is shown in next step
     ShowF();
 
     //   LCD_Rectangle(LCD_MakePoint(SCAN_ORIGIN_X - 1, SCAN_ORIGIN_Y-10), LCD_MakePoint(SCAN_ORIGIN_X + 201, SCAN_ORIGIN_Y + 22), LCD_BLUE);
     InitScan500();
-    //ShowHitRect(MeasHitArr);
-    //ShowIncDec();
 
     //MEASUREMENT_REDRAW:
     for (;;)
     {
         while (TOUCH_Poll(&pt))
         {
-            if (HitTest(MeasHitArr, pt.x, pt.y) == 1)
+            if (MeasHit(pt))
             { //any button pressed?
                 if (fChanged)
                 {
@@ -594,8 +555,10 @@ void Single_Frequency_Proc(void)
 
         MeasRedrawWindow = 0;
         LCD_FillRect(LCD_MakePoint(SCAN_ORIGIN_X, SCAN_ORIGIN_Y - 9), LCD_MakePoint(SCAN_ORIGIN_X + 200, SCAN_ORIGIN_Y + 21), BackGrColor); // Graph rectangle
-        LCD_Rectangle(LCD_MakePoint(SCAN_ORIGIN_X - 5, SCAN_ORIGIN_Y - 10), LCD_MakePoint(SCAN_ORIGIN_X + 201, SCAN_ORIGIN_Y + 22), LCD_BLUE);
-        FONT_Write(FONT_FRAN, TextColor, BackGrColor, SCAN_ORIGIN_X - 20, SCAN_ORIGIN_Y - 35, "VSWR (1.0 ... 12.0), F +/- 500 KHz, step 10:");
+        LCD_Rectangle(LCD_MakePoint(SCAN_ORIGIN_X - 5, SCAN_ORIGIN_Y - 10), LCD_MakePoint(SCAN_ORIGIN_X + 201, SCAN_ORIGIN_Y + 22), UI_EDGE);
+        MeasBtn[9].label = isMatch ? "SMITH" : "LC MATCH";
+        UI_DrawButton(&MeasBtn[9], 0);
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, SCAN_ORIGIN_X - 20, SCAN_ORIGIN_Y - 35, "VSWR (1.0 ... 12.0), F +/- 500 kHz, step 10 kHz:");
         ShowF();
         if (-1 == OSL_GetSelected())
         {
@@ -610,7 +573,7 @@ void Single_Frequency_Proc(void)
             }
             else
             {
-                FONT_Print(FONT_FRAN, LCD_YELLOW, BackGrColor, 385, 54, "OSL: %s, BAD", OSL_GetSelectedName()); // WK
+                FONT_Print(FONT_FRAN, UI_ACC, BackGrColor, 385, 54, "OSL: %s, BAD", OSL_GetSelectedName()); // WK
             }
         }
 
@@ -632,8 +595,10 @@ void Single_Frequency_Proc(void)
         MeasurementModeDraw(rx);
 
         if (MeasMagDif >= 10.5f)
-        {
-            Sleep(1000);
+        { // nothing connected: wait a second, but a touch ends the wait at
+          // once (the loop below reads it), so that no tap is lost
+            for (int t = 0; t < 100 && !TOUCH_IsPressed(); t++)
+                Sleep(10);
         }
         speedcnt = 0; // ********************** ??
                       //Main window cycle
@@ -642,7 +607,7 @@ void Single_Frequency_Proc(void)
         {
             while (TOUCH_Poll(&pt))
             {
-                if (HitTest(MeasHitArr, pt.x, pt.y) == 1)
+                if (MeasHit(pt))
                 { //any button pressed?
                     if (fChanged)
                     {
@@ -665,7 +630,7 @@ void Single_Frequency_Proc(void)
             f_mess = CFG_GetParam(CFG_PARAM_MEAS_F);
             GEN_SetMeasurementFreq(f_mess);
             Sleep(2);
-            DSP_Measure(f_mess, 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
+            DSP_Measure(f_mess, 1, 1, GEN_Scans(f_mess, CFG_GetParam(CFG_PARAM_MEAS_NSCANS)));
             rx0 = DSP_MeasuredZ();
             if (first || (l == 1))
             {
@@ -714,19 +679,12 @@ void Single_Frequency_Proc(void)
                 FONT_Write(FONT_FRAN, Color1, BackGrColor, 385, 38, "Signal OK  "); // WK
             }
 
-            if (!isMatch)
-                FONT_Write(FONT_FRAN, TextColor, BackGrColor, 295, 68, "LC match      ");
-            else
-            {
-                FONT_Write(FONT_FRAN, TextColor, BackGrColor, 295, 68, "Smith diagram ");
-                //MeasureFrequency();
-            }
             uint32_t speedcnt = 0;
             meas_maxstep = 500000;
 
             while (TOUCH_Poll(&pt))
             {
-                if (HitTest(MeasHitArr, pt.x, pt.y) == 1)
+                if (MeasHit(pt))
                 { //any button pressed?
                     if (fChanged)
                     {
@@ -747,9 +705,7 @@ void Single_Frequency_Proc(void)
 
             if (MeasRqExit)
             {
-                GEN_SetMeasurementFreq(0);
-                TRACK_Beep(1);
-
+                GEN_SetMeasurementFreq(0); // the EXIT button has clicked already
                 return;
             }
             speedcnt = 0;
@@ -781,33 +737,14 @@ void setup_GPIO(void) // GPIO I Pin 2 for buzzer
 }
 
 static int muted;
-static uint32_t ToneFreq, last_TuneFreq;
+static uint32_t ToneFreq;
 static int ToneTrigger;
-static TEXTBOX_CTX_t SWR1;
-int Tone;
 uint8_t SWRLimit;
-int rqExitSWR3;
 extern float freqMHzf;
 
 //extern void ShowFr(int);
 
-#define M_BGCOLOR LCD_RGB(0, 0, 64)    //Menu item background color
-#define M_FGCOLOR LCD_RGB(255, 255, 0) //Menu item foreground color
-
-void DrawTuneButtonText(void)
-{
-    FONT_Write(FONT_FRAN, TextColor, 0, 180 + 20, 237 + 10, "Gen Tone");
-    LCD_FillRect(LCD_MakePoint(180 + 5, 237 + 8),
-                 LCD_MakePoint(180 + 15, 237 + 27), Tone ? LCD_BLUE : LCD_RGB(50, 50, 50));
-
-    FONT_Write(FONT_FRAN, TextColor, 0, 280 + 20, 237 + 10, "SWR > 2.0");
-    LCD_FillRect(LCD_MakePoint(280 + 5, 237 + 8),
-                 LCD_MakePoint(280 + 15, 237 + 27), SWRLimit == 2 ? LCD_RED : LCD_RGB(50, 50, 50));
-
-    FONT_Write(FONT_FRAN, TextColor, 0, 380 + 20, 237 + 10, "SWR > 3.0");
-    LCD_FillRect(LCD_MakePoint(380 + 5, 237 + 8),
-                 LCD_MakePoint(380 + 15, 237 + 27), SWRLimit == 3 ? LCD_RED : LCD_RGB(50, 50, 50));
-}
+static void DrawTuneButtons(void);
 
 void SWR_Mute(void)
 {
@@ -815,127 +752,191 @@ void SWR_Mute(void)
     {
         muted = 0;
         SWRTone = 1; //tone
-        FONT_Write(FONT_FRANBIG, M_FGCOLOR, M_BGCOLOR, 198, 226, " Mute ");
         SWRLimit = 1;
         UB_TIMER2_Init_FRQ(ToneFreq); //100...1000 Hz
         UB_TIMER2_Start();
+        SND_Tone(ToneFreq);
     }
     else
     {
         muted = 1;
         SWRTone = 0;
-        FONT_Write(FONT_FRANBIG, M_FGCOLOR, M_BGCOLOR, 198, 226, " Tone ");
         UB_TIMER2_Stop();
+        SND_ToneOff();
     }
-    while (TOUCH_IsPressed())
-        ;
+    DrawTuneButtons();
+    TOUCH_WaitRelease();
+    Sleep(50);
+}
+
+static void SetSWRLimit(int limit)
+{ // a second tap on the same button switches the limit off
+    SWRLimit = (SWRLimit == limit) ? 1 : limit;
+    SWRTone = 1;
+    muted = 0;
+    ToneTrigger = 1;
+    DrawTuneButtons();
+    TOUCH_WaitRelease();
     Sleep(50);
 }
 
 static void SWR_2(void)
 {
-    if (SWRLimit == 3)
-        LCD_Rectangle((LCDPoint){380, 220}, (LCDPoint){476, 265}, 0xffffff00); //yellow
-    if (SWRLimit == 2)
-    {
-        SWRLimit = 1;
-        LCD_Rectangle((LCDPoint){280, 220}, (LCDPoint){380, 265}, 0xffffff00);
-    }
-    else
-    {
-        SWRLimit = 2;
-        LCD_Rectangle((LCDPoint){280, 220}, (LCDPoint){380, 265}, 0xffff0000);
-    }
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(50);
-    SWRTone = 1;
-    muted = 0;
-    ToneTrigger = 1;
+    SetSWRLimit(2);
 }
 
 static void SWR_3(void)
 {
-    if (SWRLimit == 2)
-        LCD_Rectangle((LCDPoint){280, 220}, (LCDPoint){380, 265}, 0xffffff00);
-    if (SWRLimit == 3)
-    {
-        SWRLimit = 1;
-        LCD_Rectangle((LCDPoint){380, 220}, (LCDPoint){476, 265}, 0xffffff00);
-    }
-    else
-    {
-        SWRLimit = 3;
-        LCD_Rectangle((LCDPoint){380, 220}, (LCDPoint){476, 265}, 0xffff0000); // red
-    }
-    while (TOUCH_IsPressed())
-        ;
-    Sleep(50);
-    SWRTone = 1;
-    muted = 0;
-    ToneTrigger = 1;
+    SetSWRLimit(3);
 }
 
-void SWR_SetFrequencyMuted(void)
-{
-    if (Tone == 1)
-    {
-        Tone = 0;
-        UB_TIMER2_Stop();
-    }
-    else
-    {
-        Tone = 1;
-        SWR_SetFrequency();
-        UB_TIMER2_Init_FRQ(last_TuneFreq);
-        UB_TIMER2_Start();
-    }
-}
-
-static const struct HitRect TuneSWR_HitArr[] = // Set frequency...
-    {
-        //        x0,  y0, width, height, callback
-        HITRECT(0, 225, 70, 45, MEASUREMENT_Exit),
-        HITRECT(70, 225, 120, 45, MEASUREMENT_SetFreq),
-        HITRECT(190, 225, 90, 45, SWR_Mute),
-        HITRECT(280, 225, 100, 45, SWR_2),
-        HITRECT(380, 225, 96, 45, SWR_3),
-        HITRECT(1, 1, 80, 35, MEASUREMENT_FDecr_500k),
-        HITRECT(80, 1, 80, 35, MEASUREMENT_FDecr_100k),
-        HITRECT(160, 1, 80, 35, MEASUREMENT_FDecr_10k),
-        HITRECT(240, 1, 80, 35, MEASUREMENT_FIncr_10k),
-        HITRECT(320, 1, 80, 35, MEASUREMENT_FIncr_100k),
-        HITRECT(400, 1, 79, 35, MEASUREMENT_FIncr_500k),
-        HITEND};
-
-static const TEXTBOX_t tb_menuSWR[] = {
-    (TEXTBOX_t){.x0 = 70, .y0 = 220, .text = "Frequency", .font = FONT_FRANBIG, .width = 120, .height = 45, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cbparam = 1, .next = (void *)&tb_menuSWR[1]},
-    (TEXTBOX_t){.x0 = 280, .y0 = 220, .text = "SWR_2", .font = FONT_FRANBIG, .width = 100, .height = 45, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cbparam = 1, .next = (void *)&tb_menuSWR[2]},
-    (TEXTBOX_t){.x0 = 380, .y0 = 220, .text = "SWR_3", .font = FONT_FRANBIG, .width = 96, .height = 45, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cbparam = 1, .next = (void *)&tb_menuSWR[3]},
-    (TEXTBOX_t){.x0 = 190, .y0 = 220, .text = "Mute", .font = FONT_FRANBIG, .width = 90, .height = 45, .center = 1, .border = 1, .fgcolor = M_FGCOLOR, .bgcolor = M_BGCOLOR, .cbparam = 1, .next = (void *)&tb_menuSWR[4]},
-    (TEXTBOX_t){
-        .x0 = 0,
-        .y0 = 220,
-        .text = "Exit",
-        .font = FONT_FRANBIG,
-        .width = 70,
-        .height = 45,
-        .center = 1,
-        .border = 1,
-        .fgcolor = M_FGCOLOR,
-        .bgcolor = LCD_RED,
-        .cbparam = 1,
-    },
+#define TUNE_NBTN 11
+static UI_Button_t TuneBtn[TUNE_NBTN] = {
+    FREQ_STEP_BTNS,
+    UI_AREA_BTN(0, 228, 96, 44, "EXIT"), // five buttons of one size
+    UI_AREA_BTN(96, 228, 96, 44, "FREQ"),
+    UI_AREA_BTN(192, 228, 96, 44, "MUTE"),
+    UI_AREA_BTN(288, 228, 96, 44, "SWR 2"),
+    UI_AREA_BTN(384, 228, 96, 44, "SWR 3"),
 };
+static void (*const TuneAct[TUNE_NBTN])(void) = {
+    FREQ_STEP_ACTS, MEASUREMENT_Exit, MEASUREMENT_SetFreq, SWR_Mute, SWR_2, SWR_3};
+
+static void DrawTuneButtons(void)
+{
+    TuneBtn[8].label = muted ? "TONE" : "MUTE";
+    TuneBtn[9].style = SWRLimit == 2 ? UI_PRIMARY : UI_NORMAL;
+    TuneBtn[10].style = SWRLimit == 3 ? UI_PRIMARY : UI_NORMAL;
+    UI_DrawButtons(&TuneBtn[6], 5);
+}
+
+//==============================================================================
+//                     Tune SWR: shaded bar, drawn column by column
+//==============================================================================
+#define LCD_W_PIX 480
+#define LCD_H_PIX 272
+#define TB_X0 10
+#define TB_X1 469
+#define TB_Y0 122
+#define TB_Y1 188
+#define TB_W (TB_X1 - TB_X0 + 1)
+#define TB_H (TB_Y1 - TB_Y0 + 1)
+
+static uint32_t tb_col[TB_W];   // bar colour of every column (by its SWR)
+static uint16_t tb_shade[TB_H]; // vertical shading, 256 = 1.0
+static uint8_t tb_tick[TB_W];   // 1: scale line in this column
+
+// Bar position (0..1) of a SWR: log of the return loss, as the old bar
+static float tb_frac(float swr)
+{
+    if (!(swr > 1.f))
+        swr = 1.f;
+    float f = (log10f(10.f * log10f(swr) + 5.f) - 0.69897f) / 0.69897f; // SWR 1 .. 100
+    return f < 0.f ? 0.f : (f > 1.f ? 1.f : f);
+}
+
+static uint32_t tb_mix(uint32_t a, uint32_t b, float t)
+{
+    int r = (int)(((a >> 16) & 255) + t * ((int)((b >> 16) & 255) - (int)((a >> 16) & 255)));
+    int g = (int)(((a >> 8) & 255) + t * ((int)((b >> 8) & 255) - (int)((a >> 8) & 255)));
+    int bl = (int)((a & 255) + t * ((int)(b & 255) - (int)(a & 255)));
+    return 0xFF000000u | (r << 16) | (g << 8) | bl;
+}
+
+static void tb_init(void)
+{ // colour stops: green up to SWR 1.5, yellow at 2, amber at 3, red from 5
+    static const float sw[5] = {1.f, 1.5f, 2.f, 3.f, 5.f};
+    static const uint32_t sc[5] = {0x50C86E, 0x50C86E, 0xE6C828, 0xFF8C00, 0xEB5040};
+    static const float ticks[6] = {1.5f, 2.f, 3.f, 5.f, 10.f, 30.f};
+    float sf[5];
+    for (int k = 0; k < 5; k++)
+        sf[k] = tb_frac(sw[k]);
+    for (int x = 0; x < TB_W; x++)
+    {
+        const float f = (float)x / (TB_W - 1);
+        int k = 0;
+        while (k < 3 && f > sf[k + 1])
+            k++;
+        float t = (f - sf[k]) / (sf[k + 1] - sf[k] + 1e-6f);
+        tb_col[x] = (f >= sf[4]) ? (0xFF000000u | sc[4]) : tb_mix(sc[k], sc[k + 1], t < 0.f ? 0.f : (t > 1.f ? 1.f : t));
+        tb_tick[x] = 0;
+    }
+    for (int k = 0; k < 6; k++)
+        tb_tick[(int)(tb_frac(ticks[k]) * (TB_W - 1) + 0.5f)] = 1;
+    for (int r = 0; r < TB_H; r++)
+    { // light edge at the top, then a soft fall-off to the bottom (rounded look)
+        const float y = (float)r / (TB_H - 1);
+        float sh = 1.25f - 0.55f * y;
+        if (r < 3)
+            sh = 1.55f - 0.1f * r;
+        else if (r >= TB_H - 2)
+            sh = 0.55f;
+        tb_shade[r] = (uint16_t)(sh * 256.f);
+    }
+}
+
+static inline uint32_t tb_shaded(uint32_t c, uint32_t s)
+{
+    uint32_t r = (((c >> 16) & 255) * s) >> 8, g = (((c >> 8) & 255) * s) >> 8, b = ((c & 255) * s) >> 8;
+    return 0xFF000000u | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
+}
+
+// Redraw columns x1..x2 (bar coordinates) for a bar filled up to 'fill' columns
+static void tb_draw(int x1, int x2, int fill)
+{
+    if (x1 < 0)
+        x1 = 0;
+    if (x2 > TB_W - 1)
+        x2 = TB_W - 1;
+    if (x1 > x2)
+        return;
+    const int rot = LCD_Get_Orientation() != 0;
+    uint32_t *fb = LCD_BeginRaw();
+    for (int r = 0; r < TB_H; r++)
+    {
+        const int y = TB_Y0 + r;
+        uint32_t *row = fb + (rot ? (LCD_H_PIX - 1 - y) : y) * LCD_W_PIX;
+        const uint32_t s = tb_shade[r];
+        for (int x = x1; x <= x2; x++)
+        {
+            uint32_t c;
+            if (x < fill)
+                c = tb_shaded(tb_tick[x] ? tb_mix(tb_col[x], 0, 0.35f) : tb_col[x], s);
+            else // empty track: dark, ticks a little lighter
+                c = tb_shaded(tb_tick[x] ? 0x50607A : 0x222A38, (s + 256) / 2);
+            const int px = TB_X0 + x;
+            row[rot ? (LCD_W_PIX - 1 - px) : px] = c;
+        }
+    }
+    if (rot)
+        LCD_EndRaw(LCD_W_PIX - 1 - (TB_X0 + x2), LCD_H_PIX - 1 - TB_Y1, LCD_W_PIX - 1 - (TB_X0 + x1), LCD_H_PIX - 1 - TB_Y0);
+    else
+        LCD_EndRaw(TB_X0 + x1, TB_Y0, TB_X0 + x2, TB_Y1);
+}
+
+static void tb_scale(void)
+{
+    static const float v[7] = {1.f, 1.5f, 2.f, 3.f, 5.f, 10.f, 30.f};
+    static const char *const t[7] = {"1", "1.5", "2", "3", "5", "10", "30"};
+    LCD_FillRect(LCD_MakePoint(0, TB_Y1 + 1), LCD_MakePoint(479, TB_Y1 + 22), BackGrColor);
+    for (int k = 0; k < 7; k++)
+    {
+        int x = TB_X0 + (int)(tb_frac(v[k]) * (TB_W - 1) + 0.5f) - FONT_GetStrPixelWidth(FONT_FRAN, t[k]) / 2;
+        if (x < 0)
+            x = 0;
+        FONT_Write(FONT_FRAN, TextColor, BackGrColor, x, TB_Y1 + 5, t[k]);
+    }
+}
 
 void Tune_SWR_Proc(void)
 { // ==========================================================================
 
-    char str[20];
-    float vswrf = 1.f, vswrf_old, vswLogf, SwrDiff;
-    uint32_t width, SWRToneOld = 0;
-    uint32_t color1, k = 0;
+    char str[20], txt[20] = "";
+    float vswrf = 1.f, vswrf_old, SwrDiff;
+    uint32_t SWRToneOld = 0, tText = 0;
     static LCDPoint pt;
+    float pos = 0.f; // shown bar length in columns (follows the measurement smoothly)
+    int shown = -1;  // columns drawn as filled, -1: nothing drawn yet
 
     meas_maxstep = 500000;
     freqMHzf = CFG_GetParam(CFG_PARAM_MEAS_F) / 1000000.;
@@ -944,24 +945,29 @@ void Tune_SWR_Proc(void)
     setup_GPIO(); // GPIO I Pin 2 for buzzer
     MeasRqExit = 0;
     SetColours();
+    tb_init();
     LCD_FillAll(BackGrColor);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 120, 40, "Tune SWR ");
-    Sleep(1000);
-    while (TOUCH_IsPressed())
-        ;
+    TOUCH_WaitRelease();
     ShowFr(2); //reads frequency from file
-    TEXTBOX_InitContext(&SWR1);
     muted = 0;   // begin without mute
     SWRTone = 1; //tone on
     SWRToneOld = 0;
     vswrf_old = 0;
-    TEXTBOX_Append(&SWR1, (TEXTBOX_t *)tb_menuSWR);
-    TEXTBOX_DrawContext(&SWR1);
+    DrawTuneButtons();
     DrawHeader();
+    tb_scale();
     ToneFreq = 440;
     UB_TIMER2_Init_FRQ(ToneFreq); //100...1000 Hz
     UB_TIMER2_Start();
+    SND_Tone(ToneFreq);
+    // a few blocks per reading: about 50 readings per second, the bar smooths them
+    uint32_t nscans = CFG_GetParam(CFG_PARAM_MEAS_NSCANS);
+    if (nscans > 4)
+        nscans = 4;
+    if (nscans < 1)
+        nscans = 1;
 
+    int cfgDirty = 0;
     for (;;)
     {
         Sleep(0); //for autosleep to work
@@ -970,87 +976,99 @@ void Tune_SWR_Proc(void)
             SWRToneOld = SWRTone;
             ToneTrigger = 0;
             if (SWRTone == 0)
+            {
                 UB_TIMER2_Stop();
+                SND_ToneOff();
+            }
         }
         if (TOUCH_Poll(&pt))
         {
-            if (HitTest(TuneSWR_HitArr, pt.x, pt.y) == 1)
+            const int hit = UI_HitHeld(TuneBtn, TUNE_NBTN, pt);
+            if (hit >= 0)
             { //any button pressed?
+                TuneAct[hit]();
 
                 if (fChanged)
                 {
                     fChanged = 0;
                     ShowFr(2);
-                    CFG_Flush();
+                    cfgDirty = 1; // saved after release, not at every step
                 }
                 if (MeasRqExit == 1)
                 {
+                    if (cfgDirty)
+                        CFG_Flush();
                     SWRTone = 0;
                     MeasRqExit = 0;
                     GEN_SetMeasurementFreq(0);
                     UB_TIMER2_Stop();
+                    SND_ToneOff();
                     return;
                 }
+                if (TuneAct[hit] == MEASUREMENT_SetFreq)
+                { // FREQ window: the screen was restored, draw the bar again
+                    shown = -1;
+                    tb_scale();
+                    txt[0] = 0; // and the value
+                }
             }
         }
-        k++;
-        if (k >= 5)
-        {
-            k = 0;
-            DSP_Measure(freqMHzf * 1000000., 1, 1, CFG_GetParam(CFG_PARAM_MEAS_NSCANS));
-            vswrf = DSP_CalcVSWR(DSP_MeasuredZ());
-            SwrDiff = vswrf_old - vswrf;
-            if (SwrDiff < 0)
-                SwrDiff = -SwrDiff;
-            if (SwrDiff > 0.01 * vswrf)
-            { // Difference more than 1 %
-                ToneTrigger = 1;
-                vswrf_old = vswrf;
-                if (muted == 0)
-                {
-                    SWRTone = 1;
-                    if (SWRLimit == 2)
-                    {
-                        if (vswrf > 2.0)
-                        {
-                            SWRTone = 0;
-                        }
-                    }
-                    else if (SWRLimit == 3)
-                    {
-                        if (vswrf > 3.0)
-                        {
-                            SWRTone = 0;
-                        }
-                    }
-                }
-                sprintf(str, "SWR: %.1f  ", vswrf);
-                LCD_FillRect(LCD_MakePoint(200, 70), LCD_MakePoint(470, 125), BackGrColor);
+        else if (cfgDirty)
+        { // finger up: save once, not at every step of a held button
+            cfgDirty = 0;
+            CFG_Flush();
+        }
+        DSP_Measure(freqMHzf * 1000000., 1, 1, GEN_Scans((uint32_t)(freqMHzf * 1000000.), nscans));
+        vswrf = DSP_CalcVSWR(DSP_MeasuredZ());
+        const float vswLogf = 200.0f * log10f(10.0f * log10f(vswrf) + 5.0f);
+        ToneFreq = (uint32_t)(6.0f * vswLogf - 250.0f);
+        SwrDiff = fabsf(vswrf_old - vswrf);
+        if (SwrDiff > 0.01f * vswrf)
+        { // Difference more than 1 %
+            ToneTrigger = 1;
+            vswrf_old = vswrf;
+            if (muted == 0)
+            {
+                SWRTone = 1;
+                if ((SWRLimit == 2 && vswrf > 2.0f) || (SWRLimit == 3 && vswrf > 3.0f))
+                    SWRTone = 0;
+            }
+            if ((SWRTone == 1) && (muted == 0))
+            {
+                UB_TIMER2_Init_FRQ(ToneFreq); //100...1000 Hz
+                UB_TIMER2_Start();
+                SND_Tone(ToneFreq);
+            }
+            else
+            {
+                UB_TIMER2_Stop();
+                SND_ToneOff();
+            }
+        }
+        if (HAL_GetTick() - tText >= 150)
+        { // the number at most ~7 times a second, so that it is readable
+            tText = HAL_GetTick();
+            sprintf(str, "SWR: %.1f  ", vswrf);
+            if (strcmp(str, txt) != 0)
+            {
+                strcpy(txt, str);
+                LCD_FillRect(LCD_MakePoint(200, 70), LCD_MakePoint(470, 115), BackGrColor);
                 FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 200, 70, str);
-                if ((SWRTone == 1) && (muted == 0))
-                {
-                    UB_TIMER2_Init_FRQ(ToneFreq); //100...1000 Hz
-                    UB_TIMER2_Start();
-                }
-                else
-                    UB_TIMER2_Stop();
             }
-            Sleep(5);
         }
-        vswLogf = 200.0 * log10f(10.0 * log10f(vswrf) + 5.0);
-        ToneFreq = (uint32_t)(6.0 * vswLogf - 250.0);
-        width = (uint32_t)(3 * vswLogf - 400.0);
-        if (width > 479)
-            width = 479;
-        if (vswrf < 2.0)
-            color1 = 0xff00ff00;
-        else if (vswrf < 3)
-            color1 = 0xffffff00;
-        else
-            color1 = 0xffff0000;
-        LCD_FillRect(LCD_MakePoint(0, 116), LCD_MakePoint(width, 160), TextColor);
-        LCD_FillRect(LCD_MakePoint(0, 161), LCD_MakePoint(width, 205), color1);
-        LCD_FillRect(LCD_MakePoint(width + 1, 116), LCD_MakePoint(479, 205), BackGrColor);
-        Sleep(10); //5
+
+        // bar: glides toward the new value, only the changed columns are drawn
+        const float target = 4.f + tb_frac(vswrf) * (TB_W - 4); // a stub is always visible
+        pos += (target - pos) * 0.35f;
+        if (fabsf(target - pos) < 0.5f)
+            pos = target;
+        const int fill = (int)(pos + 0.5f);
+        if (shown < 0)
+            tb_draw(0, TB_W - 1, fill);
+        else if (fill > shown)
+            tb_draw(shown, fill - 1, fill);
+        else if (fill < shown)
+            tb_draw(fill, shown - 1, fill);
+        shown = fill;
     }
 }

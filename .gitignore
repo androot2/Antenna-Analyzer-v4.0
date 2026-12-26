@@ -45,3 +45,11 @@ dkms.conf
 F7Discovery.depend
 F7Discovery.elay
 Src/Inc/build_timestamp.h
+
+# Local, not published
+.backup/
+.claude/
+.claudeignore
+settings.local.json
+tools/emu/o/
+tools/emu/__pycache__/

@@ -14,6 +14,15 @@ IQ measurement at fs/4 instead of the FFT path: faster, more reliable and more a
 firmware waits until the Si5351 PLL is locked. Above the Si5351 limit the 3rd, 5th and (Config "7th harmonic") 7th harmonic
 is used, so the band goes up to 2000 MHz; the Oscillator Test finds the limits of your Si5351 and shows the result of every pass.
 
+Averaging follows the harmonic: the weaker the signal, the more blocks per point. "N scans" in Config is the number for the
+7th harmonic; the 5th uses N − 2, the 3rd N − 4 and the fundamental N − 6 (at least 1), so low frequencies stay fast and
+high frequencies stay quiet.
+
+The result: a calibrated 50 Ω load reads SWR 1.00 and Z = 50.0 − j0.0 even at 800 MHz, with a flat line from 200 to 1200 MHz
+across the changeovers to the 3rd and 5th harmonic.
+
+<p align="center"><img src="screens/perfect_matching.png" alt="Sweep 200-1200 MHz of a calibrated 50 Ohm load: SWR 1.00" width="480"></p>
+
 ## Responsive interface
 
 New user interface: dark menus and windows in one style, double-buffered LCD, no flicker. Fast response, no waiting for the

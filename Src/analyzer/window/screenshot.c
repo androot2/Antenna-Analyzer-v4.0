@@ -658,8 +658,8 @@ void SCREENSHOT_DeleteFile(uint16_t Pointer1)
 {
     char path[40];
     const UI_Button_t b[2] = {
-        {.x = 80, .y = 150, .w = 150, .h = 48, .label = "Cancel", .flags = UI_F_CENTER},
-        {.x = 250, .y = 150, .w = 150, .h = 48, .label = "Delete", .style = UI_PRIMARY, .flags = UI_F_CENTER}};
+        {.x = 80, .y = 150, .w = 150, .h = 48, .label = "CANCEL", .flags = UI_F_CENTER},
+        {.x = 250, .y = 150, .w = 150, .h = 48, .label = "DELETE", .style = UI_PRIMARY, .flags = UI_F_CENTER}};
     int i;
 
     TOUCH_WaitRelease();

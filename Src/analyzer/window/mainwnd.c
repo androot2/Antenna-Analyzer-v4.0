@@ -827,6 +827,13 @@ void InitVoltage(void)
     SetColours();
 }
 
+// Battery icon at x, y without the voltage (sweep top bar); the last reading
+void BarBatteryAt(int x, int y, uint32_t bg)
+{
+    if (!bat_hidden && Volt_max_Display != 0 && VoltFloat > 0.f)
+        UI_BatteryIcon(x, y, percent, bg);
+}
+
 //KD8CEC : for Visible Voltage indicator from hidden by other screen
 void DisplayVoltage()
 {
@@ -1300,7 +1307,7 @@ void OsciTest(void)
     char txt[64];
 
     s_oscBtn[0] = UI_BarButton(0, "CANCEL", UI_NORMAL);
-    s_oscBtn[1] = UI_BarButton(1, "Save", UI_PRIMARY);
+    s_oscBtn[1] = UI_BarButton(1, "SAVE", UI_PRIMARY);
     s_oscBtn[1].flags |= UI_F_OFF; // until there is a result
 
     rqExit = 0;

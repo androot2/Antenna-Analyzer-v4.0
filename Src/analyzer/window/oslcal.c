@@ -308,7 +308,7 @@ void OSL_CalErrCorr(void)
     UI_Button_t b[2];
 
     b[0] = step_button(UI_TOP + 84, 66, "Start HW calibration", 0);
-    b[1] = UI_BarButton(0, "Back", UI_NORMAL);
+    b[1] = UI_BarButton(0, "BACK", UI_NORMAL);
 
     s_cancel = &b[1];
     TOUCH_WaitRelease();
@@ -358,7 +358,7 @@ void OSL_CalTXCorr(void)
     sprintf(sub2, "Insert the %d dB attenuator", (int)CFG_GetParam(CFG_PARAM_ATTENUATOR));
     b[0] = step_button(UI_TOP, 66, "1. Cable only", "Connect S1 and S2 with a coaxial cable");
     b[1] = step_button(UI_TOP + 76, 66, "2. With attenuator", sub2);
-    b[2] = UI_BarButton(0, "Back", UI_NORMAL);
+    b[2] = UI_BarButton(0, "BACK", UI_NORMAL);
 
     s_cancel = &b[2];
     TOUCH_WaitRelease();

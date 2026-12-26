@@ -4,7 +4,7 @@ def run(e,which):
     common(e)
     e.stub('SSTV_Decode',0,True)
     if which=='pan':
-        e.call('PANVSWR2_Proc',(),I+S('pan')+[('tap',445,259)]+[('idle',500)]+S('scan')+[('tap',120,259)]+I+S('store')+[('tap',466,112)]+I+S('m1')+[('tap',72,259)]+I+S('menu2'),tmo=240)
+        e.call('PANVSWR2_Proc',(),I+S('pan')+[('tap',445,259)]+[('idle',500)]+S('scan')+[('tap',120,259)]+I+S('store')+[('tap',466,68)]+I+S('m1')+[('tap',72,259)]+I+S('menu2'),tmo=240)
         e.call('PANVSWR2_Proc',(),I+[('tap',300,120)]+I+S('type'),tmo=100)
         e.call('MultiSWR_Proc',(),[('idle',40)]+S('multi'),tmo=240)
         e.call('Quartz_proc',(),I+S('quartz')+[('tap',200,250)]+I+[('tap',60,22)]+I+S('q2')+[('tap',200,250)]+[('idle',10)]+S('q3')+[('tap',200,250)]+[('idle',10)]+S('q4'),tmo=100)

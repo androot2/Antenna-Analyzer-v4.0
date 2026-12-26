@@ -515,8 +515,8 @@ static void TDR_Vf(void)
     char str[8];
     UI_Button_t b[5];
 
-    b[0] = UI_BarButton(0, "Cancel", UI_NORMAL);
-    b[1] = UI_BarButton(1, "Save", UI_PRIMARY);
+    b[0] = UI_BarButton(0, "CANCEL", UI_NORMAL);
+    b[1] = UI_BarButton(1, "SAVE", UI_PRIMARY);
     b[2] = (UI_Button_t){.x = 60, .y = 72, .w = 90, .h = 64, .label = "-", .flags = UI_F_CENTER, .repeat = 60};
     b[3] = (UI_Button_t){.x = 330, .y = 72, .w = 90, .h = 64, .label = "+", .flags = UI_F_CENTER, .repeat = 60};
     b[4] = (UI_Button_t){.x = 160, .y = 152, .w = 160, .h = 44, .label = "Use now", .flags = UI_F_CENTER};

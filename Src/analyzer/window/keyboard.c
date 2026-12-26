@@ -110,11 +110,11 @@ uint32_t KeyboardWindow(char *buffer, uint32_t max_len, const char *header_text)
         labels[i][1] = 0;
         k[i] = (UI_Button_t){.x = KX(i % 10), .y = KY(i / 10), .w = KEYW, .h = KEYH, .label = labels[i], .flags = UI_F_CENTER};
     }
-    k[K_CANCEL] = UI_BarButton(0, "Cancel", UI_NORMAL);
+    k[K_CANCEL] = UI_BarButton(0, "CANCEL", UI_NORMAL);
     k[K_OK] = UI_BarButton(1, "OK", UI_PRIMARY);
     k[K_LEFT] = (UI_Button_t){.x = KX(7), .y = KY(3), .w = KEYW, .h = KEYH, .label = "<", .flags = UI_F_CENTER, .repeat = 60};
     k[K_RIGHT] = (UI_Button_t){.x = KX(8), .y = KY(3), .w = KEYW, .h = KEYH, .label = ">", .flags = UI_F_CENTER, .repeat = 60};
-    k[K_BACK] = (UI_Button_t){.x = KX(9), .y = KY(3), .w = KEYW, .h = KEYH, .label = "Del", .flags = UI_F_CENTER | UI_F_SMALL, .repeat = 60};
+    k[K_BACK] = (UI_Button_t){.x = KX(9), .y = KY(3), .w = KEYW, .h = KEYH, .label = "DEL", .flags = UI_F_CENTER | UI_F_SMALL, .repeat = 60};
 
     TOUCH_WaitRelease();
     UI_Begin(header_text);

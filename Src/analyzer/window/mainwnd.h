@@ -12,6 +12,7 @@
 #include "main.h"
 
 void MainWnd(void);
+void BarBatteryAt(int x, int y, uint32_t bg);
 extern uint16_t FileNo;
 extern volatile int Page;
 extern uint32_t date, time;

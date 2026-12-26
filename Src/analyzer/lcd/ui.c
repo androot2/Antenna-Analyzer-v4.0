@@ -5,12 +5,16 @@
  */
 
 #include <stdio.h>
+#include <string.h>
+#include <strings.h>
 #include "ui.h"
 #include "touch.h"
 #include "config.h"
 #include "BeepTimer.h"
 #include "sound.h"
 #include "main.h"
+
+static UI_Icon_t IconFor(const char *label);
 
 
 // Corner insets of the rounded rectangles, outer and (inside a border) inner
@@ -179,16 +183,15 @@ void UI_End(void)
 
 UI_Button_t UI_BarButton(int right, const char *label, uint8_t style)
 {
-    int w = FONT_GetStrPixelWidth(FONT_FRANBIG, label) + (right ? 28 : 24);
-    UI_Button_t b = {.x = right ? UI_W - 6 - w : 6, .y = 4, .w = w, .h = 36, .label = label, .style = style, .flags = UI_F_CENTER};
+    // with an icon only a narrow margin, so the title keeps its room
+    int w = FONT_GetStrPixelWidth(FONT_FRANBIG, label) + (IconFor(label) ? UI_ICON + 5 + 12 : (right ? 28 : 24));
+    UI_Button_t b = {.x = right ? UI_W - 6 - w : 6, .y = 4, .w = w, .h = 36, .label = label, .style = style, .flags = UI_F_CENTER | UI_F_BIG};
     return b;
 }
 
-// Battery icon (24 x 12) with its left edge at x, top at y, and the voltage
-// on its left, text in colour tc
-void UI_BatteryAt(int x, int y, float volts, float percent, LCDColor bg, LCDColor tc)
+// Battery icon (24 x 12) with its left edge at x, top at y
+void UI_BatteryIcon(int x, int y, float percent, LCDColor bg)
 {
-    char txt[12];
     fill(x, y, x + 24, y + 12, UI_SUB);
     fill(x + 1, y + 1, x + 23, y + 11, bg);
     fill(x + 25, y + 4, x + 26, y + 8, UI_SUB);
@@ -199,6 +202,13 @@ void UI_BatteryAt(int x, int y, float volts, float percent, LCDColor bg, LCDColo
         fr = 1.0f;
     LCDColor c = fr > 0.5f ? UI_GOOD : (fr > 0.25f ? UI_ACC : UI_WARN);
     fill(x + 2, y + 2, x + 2 + (int)(20.0f * fr), y + 10, c);
+}
+
+// The icon with the voltage on its left, text in colour tc
+void UI_BatteryAt(int x, int y, float volts, float percent, LCDColor bg, LCDColor tc)
+{
+    char txt[12];
+    UI_BatteryIcon(x, y, percent, bg);
     snprintf(txt, sizeof(txt), "%.2fV", volts);
     UI_Text(FONT_FRAN, x - 8 - FONT_GetStrPixelWidth(FONT_FRAN, txt), y - 2, txt, tc);
 }
@@ -209,6 +219,224 @@ void UI_Battery(float volts, float percent)
     if (volts <= 0.0f)
         return;
     UI_BatteryAt(UI_W - 40, 16, volts, percent, UI_BAR, UI_SUB);
+}
+
+//==============================================================================
+//                     Button icons (UI_ICON x UI_ICON at x, y)
+//==============================================================================
+static void ln2(int x, int y, int x0, int y0, int x1, int y1, LCDColor c)
+{ // line 2 px thick
+    LCD_Line(LCD_MakePoint(x + x0, y + y0), LCD_MakePoint(x + x1, y + y1), c);
+    LCD_Line(LCD_MakePoint(x + x0, y + y0 + 1), LCD_MakePoint(x + x1, y + y1 + 1), c);
+}
+static void ring(int x, int y, int r, LCDColor c)
+{ // circle 2 px thick around the icon centre
+    LCD_Circle(LCD_MakePoint(x + 7, y + 7), r, c);
+    LCD_Circle(LCD_MakePoint(x + 7, y + 7), r - 1, c);
+}
+void UI_IcoBack(int x, int y, LCDColor c)
+{
+    ln2(x, y, 1, 6, 13, 6, c);
+    ln2(x, y, 1, 6, 6, 1, c);
+    ln2(x, y, 1, 6, 6, 11, c);
+}
+void UI_IcoCancel(int x, int y, LCDColor c)
+{
+    ln2(x, y, 2, 1, 12, 11, c);
+    ln2(x, y, 12, 1, 2, 11, c);
+}
+void UI_IcoOk(int x, int y, LCDColor c)
+{
+    ln2(x, y, 1, 6, 5, 10, c);
+    ln2(x, y, 5, 10, 13, 1, c);
+}
+void UI_IcoSave(int x, int y, LCDColor c)
+{ // floppy disk
+    LCD_Rectangle(LCD_MakePoint(x + 1, y + 1), LCD_MakePoint(x + 13, y + 13), c);
+    LCD_FillRect(LCD_MakePoint(x + 4, y + 1), LCD_MakePoint(x + 10, y + 4), c);
+    LCD_Rectangle(LCD_MakePoint(x + 3, y + 8), LCD_MakePoint(x + 11, y + 13), c);
+}
+void UI_IcoMenu(int x, int y, LCDColor c)
+{
+    for (int k = 2; k <= 10; k += 4)
+        LCD_FillRect(LCD_MakePoint(x + 1, y + k), LCD_MakePoint(x + 13, y + k + 1), c);
+}
+void UI_IcoGraph(int x, int y, LCDColor c)
+{
+    LCD_VLine(LCD_MakePoint(x + 1, y + 1), 13, c);
+    LCD_HLine(LCD_MakePoint(x + 1, y + 13), 13, c);
+    ln2(x, y, 3, 10, 7, 5, c);
+    ln2(x, y, 7, 5, 9, 7, c);
+    ln2(x, y, 9, 7, 13, 1, c);
+}
+void UI_IcoCard(int x, int y, LCDColor c)
+{ // memory card
+    LCD_Rectangle(LCD_MakePoint(x + 2, y + 1), LCD_MakePoint(x + 12, y + 13), c);
+    LCD_FillRect(LCD_MakePoint(x + 4, y + 3), LCD_MakePoint(x + 10, y + 6), c);
+    LCD_HLine(LCD_MakePoint(x + 4, y + 10), 7, c);
+}
+void UI_IcoWave(int x, int y, LCDColor c)
+{
+    static const int8_t s[8] = {7, 3, 2, 5, 9, 12, 11, 7}; // one period of a sine
+    for (int k = 0; k < 7; k++)
+        ln2(x, y, 2 * k, s[k] - 1, 2 * k + 2, s[k + 1] - 1, c);
+}
+void UI_IcoFreq(int x, int y, LCDColor c)
+{
+    ln2(x, y, 1, 6, 13, 6, c);
+    ln2(x, y, 1, 6, 5, 2, c);
+    ln2(x, y, 1, 6, 5, 10, c);
+    ln2(x, y, 13, 6, 9, 2, c);
+    ln2(x, y, 13, 6, 9, 10, c);
+}
+void UI_IcoSnap(int x, int y, LCDColor c)
+{ // camera
+    LCD_Rectangle(LCD_MakePoint(x + 1, y + 4), LCD_MakePoint(x + 13, y + 12), c);
+    LCD_FillRect(LCD_MakePoint(x + 4, y + 2), LCD_MakePoint(x + 8, y + 3), c);
+    LCD_Circle(LCD_MakePoint(x + 7, y + 8), 2, c);
+}
+void UI_IcoSliders(int x, int y, LCDColor c)
+{
+    static const int8_t knob[3] = {9, 4, 10};
+    for (int k = 0; k < 3; k++)
+    {
+        LCD_HLine(LCD_MakePoint(x + 1, y + 2 + 5 * k), 13, c);
+        LCD_FillRect(LCD_MakePoint(x + knob[k] - 1, y + 1 + 5 * k), LCD_MakePoint(x + knob[k] + 1, y + 3 + 5 * k), c);
+    }
+}
+void UI_IcoPlay(int x, int y, LCDColor c)
+{
+    for (int i = 0; i <= 10; i++)
+    {
+        const int h = 6 - (i * 6) / 10;
+        LCD_VLine(LCD_MakePoint(x + 3 + i, y + 7 - h), 2 * h + 1, c);
+    }
+}
+void UI_IcoStop(int x, int y, LCDColor c)
+{
+    LCD_FillRect(LCD_MakePoint(x + 2, y + 2), LCD_MakePoint(x + 12, y + 12), c);
+}
+void UI_IcoAuto(int x, int y, LCDColor c)
+{ // circular arrow
+    LCD_DrawArc(x + 7, y + 7, 6, 60.f, 360.f, c);
+    LCD_DrawArc(x + 7, y + 7, 5, 60.f, 360.f, c);
+    ln2(x, y, 13, 7, 10, 3, c);
+    ln2(x, y, 13, 7, 14, 2, c);
+}
+void UI_IcoTrash(int x, int y, LCDColor c)
+{
+    LCD_FillRect(LCD_MakePoint(x + 1, y + 2), LCD_MakePoint(x + 13, y + 3), c);
+    LCD_FillRect(LCD_MakePoint(x + 5, y + 0), LCD_MakePoint(x + 9, y + 1), c);
+    LCD_Rectangle(LCD_MakePoint(x + 3, y + 5), LCD_MakePoint(x + 11, y + 13), c);
+    LCD_VLine(LCD_MakePoint(x + 6, y + 7), 5, c);
+    LCD_VLine(LCD_MakePoint(x + 8, y + 7), 5, c);
+}
+void UI_IcoMute(int x, int y, LCDColor c)
+{ // speaker, crossed out
+    LCD_FillRect(LCD_MakePoint(x + 1, y + 5), LCD_MakePoint(x + 3, y + 9), c);
+    for (int i = 0; i <= 4; i++)
+        LCD_VLine(LCD_MakePoint(x + 4 + i, y + 5 - i), 5 + 2 * i, c);
+    LCD_Line(LCD_MakePoint(x + 10, y + 5), LCD_MakePoint(x + 14, y + 9), c);
+    LCD_Line(LCD_MakePoint(x + 14, y + 5), LCD_MakePoint(x + 10, y + 9), c);
+}
+static void lens(int x, int y, LCDColor c)
+{
+    LCD_Circle(LCD_MakePoint(x + 6, y + 6), 5, c);
+    LCD_Circle(LCD_MakePoint(x + 6, y + 6), 4, c);
+    ln2(x, y, 9, 9, 13, 13, c);
+}
+void UI_IcoZoomIn(int x, int y, LCDColor c)
+{
+    lens(x, y, c);
+    LCD_HLine(LCD_MakePoint(x + 4, y + 6), 5, c);
+    LCD_VLine(LCD_MakePoint(x + 6, y + 4), 5, c);
+}
+void UI_IcoZoomOut(int x, int y, LCDColor c)
+{
+    lens(x, y, c);
+    LCD_HLine(LCD_MakePoint(x + 4, y + 6), 5, c);
+}
+void UI_IcoUp(int x, int y, LCDColor c)
+{
+    for (int i = 0; i <= 6; i++)
+        LCD_HLine(LCD_MakePoint(x + 7 - i, y + 3 + i), 2 * i + 1, c);
+}
+void UI_IcoDown(int x, int y, LCDColor c)
+{
+    for (int i = 0; i <= 6; i++)
+        LCD_HLine(LCD_MakePoint(x + 7 - i, y + 10 - i), 2 * i + 1, c);
+}
+void UI_IcoPrev(int x, int y, LCDColor c)
+{
+    ln2(x, y, 9, 1, 4, 6, c);
+    ln2(x, y, 4, 6, 9, 11, c);
+}
+void UI_IcoNext(int x, int y, LCDColor c)
+{
+    ln2(x, y, 5, 1, 10, 6, c);
+    ln2(x, y, 10, 6, 5, 11, c);
+}
+void UI_IcoTarget(int x, int y, LCDColor c)
+{
+    ring(x, y, 6, c);
+    LCD_Circle(LCD_MakePoint(x + 7, y + 7), 3, c);
+    LCD_FillRect(LCD_MakePoint(x + 6, y + 6), LCD_MakePoint(x + 8, y + 8), c);
+}
+void UI_IcoGear(int x, int y, LCDColor c)
+{
+    static const int8_t t[8][2] = {{7, 0}, {12, 2}, {14, 7}, {12, 12}, {7, 14}, {2, 12}, {0, 7}, {2, 2}};
+    ring(x, y, 5, c);
+    for (int k = 0; k < 8; k++) // teeth
+        LCD_FillRect(LCD_MakePoint(x + t[k][0] - (t[k][0] > 7 ? 1 : 0), y + t[k][1] - (t[k][1] > 7 ? 1 : 0)),
+                     LCD_MakePoint(x + t[k][0] + (t[k][0] < 7 ? 1 : 0), y + t[k][1] + (t[k][1] < 7 ? 1 : 0)), c);
+}
+void UI_IcoPower(int x, int y, LCDColor c)
+{
+    LCD_DrawArc(x + 7, y + 8, 6, 120.f, 60.f, c); // angles counter-clockwise from the right (90 = up): gap at the top
+    LCD_DrawArc(x + 7, y + 8, 5, 120.f, 60.f, c);
+    LCD_FillRect(LCD_MakePoint(x + 6, y + 0), LCD_MakePoint(x + 7, y + 7), c);
+}
+void UI_IcoEye(int x, int y, LCDColor c)
+{
+    LCD_Line(LCD_MakePoint(x + 0, y + 7), LCD_MakePoint(x + 7, y + 2), c);
+    LCD_Line(LCD_MakePoint(x + 7, y + 2), LCD_MakePoint(x + 14, y + 7), c);
+    LCD_Line(LCD_MakePoint(x + 14, y + 7), LCD_MakePoint(x + 7, y + 12), c);
+    LCD_Line(LCD_MakePoint(x + 7, y + 12), LCD_MakePoint(x + 0, y + 7), c);
+    LCD_FillCircle(LCD_MakePoint(x + 7, y + 7), 2, c);
+}
+void UI_IcoSwap(int x, int y, LCDColor c)
+{
+    ln2(x, y, 1, 3, 13, 3, c);
+    ln2(x, y, 13, 3, 10, 0, c);
+    ln2(x, y, 1, 10, 13, 10, c);
+    ln2(x, y, 1, 10, 4, 13, c);
+}
+
+// Icon of a button by its label (any case); 0: text only
+static UI_Icon_t IconFor(const char *label)
+{
+    static const struct
+    {
+        const char *label;
+        UI_Icon_t icon;
+    } map[] = {
+        {"EXIT", UI_IcoBack}, {"BACK", UI_IcoBack}, {"CANCEL", UI_IcoCancel}, {"OK", UI_IcoOk},
+        {"SAVE", UI_IcoSave}, {"SAVE BMP", UI_IcoSave}, {"SNAP", UI_IcoSnap}, {"FREQ", UI_IcoFreq}, {"SCAN", UI_IcoPlay},
+        {"STOP", UI_IcoStop}, {"STOP TX", UI_IcoStop}, {"AUTO", UI_IcoAuto}, {"MENU", UI_IcoMenu},
+        {"DELETE", UI_IcoTrash}, {"CLEAR", UI_IcoTrash}, {"DEL", UI_IcoTrash}, {"MUTE", UI_IcoMute},
+        {"ZOOM +", UI_IcoZoomIn}, {"ZOOM -", UI_IcoZoomOut}, {"UP", UI_IcoUp}, {"DOWN", UI_IcoDown},
+        {"PREV", UI_IcoPrev}, {"NEXT", UI_IcoNext}, {"CAL", UI_IcoTarget}, {"CONFIG", UI_IcoGear},
+        {"GROUPS", UI_IcoGear}, {"POWER", UI_IcoPower}, {"GRAPH", UI_IcoGraph}, {"SCALE", UI_IcoGraph},
+        {"SHOW", UI_IcoEye}, {"MODE", UI_IcoSwap}, {"TYPE", UI_IcoWave},
+    };
+    if (!label)
+        return 0;
+    for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
+        if (strcasecmp(label, map[i].label) == 0)
+            return map[i].icon;
+    if (strncasecmp(label, "Calibrate", 9) == 0 || strncasecmp(label, "Start HW cal", 12) == 0)
+        return UI_IcoTarget;
+    return 0;
 }
 
 //==============================================================================
@@ -241,10 +469,13 @@ void UI_DrawButton(const UI_Button_t *b, int pressed)
     UI_Box(b->x, b->y, b->w, b->h, face, edge, ew);
 
     FONTS f = (b->flags & UI_F_SMALL) ? FONT_FRAN : FONT_FRANBIG;
+    if ((b->flags & UI_F_CENTER) && !(b->flags & UI_F_BIG) && !b->sub && b->label && b->label[0] && b->label[1])
+        f = FONT_FRAN; // one look for all buttons: small labels
     if (b->label && FONT_GetStrPixelWidth(f, b->label) > b->w - 2)
         f = FONT_FRAN; // does not fit
     int fh = FONT_GetHeight(f);
     int center = b->flags & UI_F_CENTER;
+    UI_Icon_t icon = b->icon ? b->icon : IconFor(b->label);
     if (b->label)
     {
         if (b->sub && !center && ((b->flags & UI_F_SUBNEXT) || fh + 18 > b->h - 4))
@@ -268,6 +499,12 @@ void UI_DrawButton(const UI_Button_t *b, int pressed)
                 UI_Text(FONT_FRAN, b->x + 12, top + fh + 2, b->sub, sc);
             }
         }
+        else if (center && icon && UI_ICON + 5 + FONT_GetStrPixelWidth(f, b->label) <= b->w - 8)
+        { // icon left of the label, if both fit
+            const int x = UI_IconLabelX(b, f);
+            icon(x - UI_ICON - 5, b->y + (b->h - UI_ICON) / 2, tc);
+            UI_Text(f, x, b->y + (b->h - fh) / 2, b->label, tc);
+        }
         else if (center)
             UI_TextC(f, b->x, b->y, b->w, b->h, b->label, tc);
         else
@@ -275,6 +512,11 @@ void UI_DrawButton(const UI_Button_t *b, int pressed)
     }
     if (b->flags & UI_F_CHEVRON)
         chevron(b->x + b->w - 22, b->y + (b->h - 10) / 2, (pressed || b->style == UI_PRIMARY) ? UI_ACC_TXT : UI_SUB);
+}
+
+int UI_IconLabelX(const UI_Button_t *b, FONTS f)
+{
+    return b->x + (b->w + UI_ICON + 5 - FONT_GetStrPixelWidth(f, b->label)) / 2;
 }
 
 void UI_DrawButtons(const UI_Button_t *b, int n)

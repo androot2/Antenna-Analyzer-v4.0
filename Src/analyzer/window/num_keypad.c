@@ -209,7 +209,7 @@ uint32_t NumKeypad(uint32_t initial, uint32_t min_value, uint32_t max_value, con
         sprintf(txtbuf, "%04u", (unsigned int)value);
     max_len = strlen(txtbuf) - 1;
 
-    kb[0] = UI_BarButton(0, "Cancel", UI_NORMAL);
+    kb[0] = UI_BarButton(0, "CANCEL", UI_NORMAL);
     kb[1] = UI_BarButton(1, "OK", UI_PRIMARY);
     for (int i = 0; i < 12; i++)
         kb[2 + i] = (UI_Button_t){.x = KX0 + (i % 3) * (KEYW + KGAP), .y = KY(i / 3), .w = KEYW, .h = KEYH,

@@ -27,10 +27,10 @@ int DBG_Printf(const char *fmt, ...);
 #define BAND_FMIN 100000ul //BAND_FMIN must be multiple 100000
 
 // Firmware version: the only place to change it. FW_VERSION is shown on the main screen
-// ("ANDROOT v4.0"), FW_VERSION_NUM (version x 100) is written to the configuration file
+// ("ANDROOT v4.01"), FW_VERSION_NUM (version x 100) is written to the configuration file
 // (CFG_PARAM_VERSION; AKF-1.04 stored the 4 characters of "3.0d" there). Nothing reads it.
-#define FW_VERSION "4.0"
-#define FW_VERSION_NUM 400
+#define FW_VERSION "4.01"
+#define FW_VERSION_NUM 401
 
 //#define MAX_BAND_FREQ  450000000ul
 //#define MAX_BAND_FREQ  600000000ul

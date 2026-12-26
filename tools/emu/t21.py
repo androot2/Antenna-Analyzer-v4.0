@@ -13,8 +13,8 @@ for P,v in ((1,13000000),(2,13),(20,0)): e.call('CFG_SetParam',(P,v),[],tmo=5,qu
 for n in ('GEN_SetMeasurementFreq',): e.stub(n,0)
 sc=[('idle',5),('tap',10,70),('idle',3),('shot','first scan, part'),('idle',300),('shot','first scan done'),
     ('tap',440,258),('idle',12),('shot','Scan: live update'),('idle',600),('shot','Scan done'),
-    ('tap',466,178),('idle',5),('tap',466,178),('idle',5),('tap',466,178),('idle',10),('shot','> x3'),
-    ('tap',12,178),('idle',10),('shot','< x1'),
+    ('tap',466,184),('idle',5),('tap',466,184),('idle',5),('tap',466,184),('idle',10),('shot','> x3'),
+    ('tap',466,132),('idle',10),('shot','< x1'),
     ('tap',368,258),('idle',30),('shot','Auto on'),('tap',368,258),('idle',40),('shot','Auto off'),
     ('tap',120,258),('idle',10),('shot','Store'),('tap',120,258),('idle',10),('shot','Load'),
     ('tap',25,258),('idle',10)]

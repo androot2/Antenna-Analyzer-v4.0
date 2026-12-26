@@ -56,6 +56,10 @@ enum
 #define UI_F_HIDDEN 0x10  // not drawn, only hit-tested
 #define UI_F_OFF 0x20     // not drawn and not hit-tested
 #define UI_F_SUBNEXT 0x40 // subtitle on the label line, right after the label
+#define UI_F_BIG 0x80     // centred label in FONT_FRANBIG (title bar); other centred labels of more than
+                          // one character are in FONT_FRAN, single keys (digits, letters, < > + -) stay big
+
+typedef void (*UI_Icon_t)(int x, int y, LCDColor c);
 
 typedef struct
 {
@@ -65,7 +69,41 @@ typedef struct
     uint8_t style;   // UI_NORMAL / UI_PRIMARY / UI_SELECTED
     uint8_t flags;   // UI_F_*
     uint16_t repeat; // 0: act on release; else auto-repeat, fast period in ms
+    UI_Icon_t icon; // UI_ICON x UI_ICON icon left of a centred label, may be 0
 } UI_Button_t;
+
+#define UI_ICON 14
+/// x of the label of a centred button with an icon (for marks drawn after the label)
+int UI_IconLabelX(const UI_Button_t *b, FONTS f);
+/// Icons. Centred buttons get one by their label (EXIT, SAVE, SNAP ... see IconFor in ui.c)
+/// when icon and label fit; .icon overrides it.
+void UI_IcoBack(int x, int y, LCDColor c);
+void UI_IcoCancel(int x, int y, LCDColor c);
+void UI_IcoOk(int x, int y, LCDColor c);
+void UI_IcoSave(int x, int y, LCDColor c);
+void UI_IcoMenu(int x, int y, LCDColor c);
+void UI_IcoGraph(int x, int y, LCDColor c);
+void UI_IcoCard(int x, int y, LCDColor c);
+void UI_IcoWave(int x, int y, LCDColor c);
+void UI_IcoFreq(int x, int y, LCDColor c);
+void UI_IcoSnap(int x, int y, LCDColor c);
+void UI_IcoSliders(int x, int y, LCDColor c);
+void UI_IcoPlay(int x, int y, LCDColor c);
+void UI_IcoStop(int x, int y, LCDColor c);
+void UI_IcoAuto(int x, int y, LCDColor c);
+void UI_IcoTrash(int x, int y, LCDColor c);
+void UI_IcoMute(int x, int y, LCDColor c);
+void UI_IcoZoomIn(int x, int y, LCDColor c);
+void UI_IcoZoomOut(int x, int y, LCDColor c);
+void UI_IcoUp(int x, int y, LCDColor c);
+void UI_IcoDown(int x, int y, LCDColor c);
+void UI_IcoPrev(int x, int y, LCDColor c);
+void UI_IcoNext(int x, int y, LCDColor c);
+void UI_IcoTarget(int x, int y, LCDColor c);
+void UI_IcoGear(int x, int y, LCDColor c);
+void UI_IcoPower(int x, int y, LCDColor c);
+void UI_IcoEye(int x, int y, LCDColor c);
+void UI_IcoSwap(int x, int y, LCDColor c);
 
 /// Start a screen: clear, title bar with the title. Drawing is held back
 /// (LCD_BeginFrame) until UI_End(), so the screen appears at once.
@@ -150,5 +188,7 @@ void UI_Toast(const char *txt, LCDColor c);
 void UI_Battery(float volts, float percent);
 /// Battery icon at x, y (24 x 12) with the voltage to its left, on background bg
 void UI_BatteryAt(int x, int y, float volts, float percent, LCDColor bg, LCDColor tc);
+/// Only the battery icon (24 x 12) at x, y
+void UI_BatteryIcon(int x, int y, float percent, LCDColor bg);
 
 #endif

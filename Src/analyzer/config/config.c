@@ -970,7 +970,7 @@ static int CFG_ItemsWnd(uint32_t group)
     selected_param = (uint32_t)first;
 
     ib[IB_BACK] = UI_BarButton(0, "GROUPS", UI_NORMAL);
-    ib[IB_SAVE] = UI_BarButton(1, "Save", UI_PRIMARY);
+    ib[IB_SAVE] = UI_BarButton(1, "SAVE", UI_PRIMARY);
     ib[IB_PREV] = (UI_Button_t){.x = UI_M, .y = UI_TOP, .w = 52, .h = 44, .label = "<", .flags = UI_F_CENTER};
     ib[IB_NEXT] = (UI_Button_t){.x = UI_W - UI_M - 52, .y = UI_TOP, .w = 52, .h = 44, .label = ">", .flags = UI_F_CENTER};
     ib[IB_MINUS] = (UI_Button_t){.x = UI_M, .y = VAL_Y, .w = 64, .h = VAL_H, .label = "-", .flags = UI_F_CENTER};
@@ -1045,7 +1045,7 @@ static int CFG_GroupWnd(void)
     int n = 2;
 
     b[0] = UI_BarButton(0, "BACK", UI_NORMAL);
-    b[1] = UI_BarButton(1, "Save", UI_PRIMARY);
+    b[1] = UI_BarButton(1, "SAVE", UI_PRIMARY);
     for (uint32_t g = 0; g < CFG_GRP_COUNT; g++)
     {
         int cnt = group_count(g);

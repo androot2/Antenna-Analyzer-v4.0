@@ -48,9 +48,9 @@ The version is defined in one place, `config.h`:
 - `FW_VERSION` ("4.0") is shown on the main screen as "ANDROOT v4.0" (`DrawVersion()` in `mainwnd.c`);
 - `FW_VERSION_NUM` (400, version × 100) is written to the configuration file as `CFG_PARAM_VERSION`.
 
-Next to the version there is one date (`DateTime()`):
-- with an RTC: the current date and time in orange;
-- without an RTC: the build date and time from `Src/Inc/build_timestamp.h` in grey.
+Dates on the bottom bar:
+- next to the version, always the build date and time from `Src/Inc/build_timestamp.h` in grey (`DrawVersion()`);
+- further right, the current date and time in orange (`DateTime()`): from the RTC or, without an RTC, after setting them in Date/Time on the device, until the reset.
 
 **Screenshots** are in the `screens/` directory (taken on the device or in the web screen view):
 
@@ -268,7 +268,7 @@ The touch areas are defined by `TILE_AREA(row, col)` in `guicontrol.h`, without 
 
 The bar under the tiles (y 256–271) holds:
 - the version, or the network status and IP address (`DrawNetStatus`);
-- one date: the RTC time, or the build date without an RTC;
+- the build date next to the version, and the clock in orange (RTC, or set on the device until the reset);
 - the battery indicator with the voltage. In the Battery menu, HIDE/SHOW hides it.
 
 The Settings menu has Colours, Config, Calibration, Battery and Date/Time.
@@ -823,6 +823,15 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
 - Fixed a Config bug: "Meas. N scans" and "OSL N scans" had `nvalues = 7` with 8 values, so 15 was unreachable.
 - **Test:** `t62.py` (sweep, OSL Short, HW, single freq at 1000 MHz). `t53.py` uses the real `GEN_Scans` and N = 9.
 
+### 2026-12-26: build date next to the version, clock in orange
+- **Before:** one date on the screen: the RTC time in orange or, without an RTC, the build date in grey in place of the clock.
+- **Now (`mainwnd.c`):**
+  - the build date always in grey next to the version: "ANDROOT v4.0   2026-12-26 18:51" (`DrawVersion()`, format by `DatumDDMMYYYY`, without "UT");
+  - the orange date and time (`DateTime()`, x = 220 and 305) only with an RTC or after setting them in Date/Time on the device, until the reset (`s_clockSet`, set in `MenuRTC()` without an RTC; time from `GetInternTime()`).
+  - Cancel in the date field clears `s_clockSet`. Confirming the date and time clears `NoDate`.
+  - The date from the config (`CFG_PARAM_Date`) is no longer shown in orange after a reset (the clock without an RTC does not run while off), but still stamps the files.
+- **Test:** `t64.py` (without an RTC: no orange clock; with `s_clockSet`: shown).
+
 ### 2026-12-26: no build date on the main screen
 - **Symptom:** without an RTC no date at all was shown on the main screen.
 - **Cause:** without an RTC and without a date in the config (`CFG_PARAM_Date == 0`), `main.c` sets `NoDate = 1`. `DateTime()` (`mainwnd.c`) checked `NoDate` before drawing the build date and returned at once.
@@ -995,7 +1004,7 @@ Main tests:
 - `t58.py`: L/C meter (calibration message, `.lc` header, AUTO/L/C, CONFIG panel);
 - `t59.py`: QUARTZ window (results on a crystal model, EXIT during a scan);
 - `t62.py`: blocks per point depending on the harmonic (`GEN_Scans`);
-- `t64.py`: Snapshots window with and without the date (no garbage), title bar, page label; build date on the main screen without an RTC and with `NoDate`;
+- `t64.py`: Snapshots window with and without the date (no garbage), title bar, page label; build date next to the version, orange clock only with an RTC or set on the device;
 - `t63.py`: snapshot name keyboard opened inside the caller's frame (frame suspended while it runs).
 
 Installation and use:

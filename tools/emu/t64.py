@@ -1,4 +1,5 @@
-# Main screen without RTC and with NoDate (no date in the config): the build date is shown.
+# Main screen: build date next to the version always; the orange clock only with an RTC or after
+# Date/Time was set on the device (s_clockSet, until the reset).
 # Snapshots window: file list with and without date (NoDate), page label, title
 from emu import *
 e = Emu(); e.init(0); e.shots = []
@@ -29,8 +30,12 @@ def fw2(q):
 e.u.mem_write(e.sym['NoDate'], bytes([1])); e.u.mem_write(e.sym['RTCpresent'], bytes(4))
 e.stub('FONT_Write', fw2)
 e.call('MainWnd', (), [('idle', 300), ('shot', 'main, no RTC, NoDate')], tmo=120, quiet=True)
+nclock = len(bd); bd.clear()
+e.u.mem_write(e.sym['s_clockSet'], b'\1')
+e.call('MainWnd', (), [('idle', 300), ('shot', 'main, clock set on the device')], tmo=120, quiet=True)
+nset = len(bd)
 e.sheet('o/t64.png', 2)
-ok = [dates[0] > 0, dates[1] == 0, len(bd) > 0]
-print('build date on the main screen (no RTC, NoDate):', len(bd))
+ok = [dates[0] > 0, dates[1] == 0, nclock == 0, nset > 0]
+print('orange clock texts: no RTC %d (want 0), set on the device %d' % (nclock, nset))
 print('date/time texts with date: %d, NoDate: %d (nothing: the buffer was garbage)' % (dates[0], dates[1]))
 print('RESULT', 'OK' if all(ok) else 'FAIL', '%d/%d' % (sum(ok), len(ok)))

@@ -60,7 +60,8 @@ void Voltage(void);
 void InitVoltage(void);
 
 // MainWnd
-static const char *const s_version = "ANDROOT v" FW_VERSION; // bottom left of the menu; the date is drawn by DateTime()
+static const char *const s_version = "ANDROOT v" FW_VERSION; // bottom left of the menu, with the build date; the clock: DateTime()
+static uint8_t s_clockSet; // date / time set in Date/Time since the reset (no RTC): shown in orange until the next reset
 
 // MenuTools,  MenuSettings
 static void MenuSettings(void);
@@ -448,21 +449,15 @@ static void DateTime(void)
     short AMPM1;
     char text1[20];
 
-    if (!RTCpresent)
-    { // no clock: the build date and time in grey instead (one date on the screen only), also with NoDate
-      // (no RTC and no date in the config): the build date does not depend on it
-        char ts[24];
-        snprintf(ts, sizeof ts, "%s", DatumDDMMYYYY ? BUILD_TIMESTAMP_D : BUILD_TIMESTAMP_US);
-        char *ut = strstr(ts, " UT");
-        if (ut)
-            *ut = 0;
-        FONT_Write(FONT_FRAN, LCD_GRAY, LCD_RGB(64, 64, 64), 220, 257, ts);
-        return;
+    if (!RTCpresent && !s_clockSet)
+        return; // no clock: only the build date (next to the version)
+    if (RTCpresent)
+    {
+        getTime(&time, &second1, &AMPM1, 0);
+        getDate(&date);
     }
-    if (NoDate == 1)
-        return;
-    getTime(&time, &second1, &AMPM1, 0);
-    getDate(&date);
+    else
+        time = GetInternTime(&second1); // set on the device, counts until the reset
     mon = date % 10000;
     sprintf(text1, "%04d %02d %02d  ", (int)date / 10000, (int)mon / 100, (int)mon % 100);
     FONT_Write(FONT_FRAN, CurvColor, LCD_RGB(64, 64, 64), 220, 257, text1);
@@ -484,8 +479,13 @@ extern void PrintOSLSize(void);
 static void DrawVersion(void)
 {
     const LCDColor bg = LCD_RGB(64, 64, 64);
-    LCD_FillRect(LCD_MakePoint(10, 257), LCD_MakePoint(10 + FONT_GetStrPixelWidth(FONT_FRAN, s_version), 257 + FONT_GetHeight(FONT_FRAN)), bg);
-    FONT_Write(FONT_FRAN, LCD_GRAY, bg, 10, 257, s_version);
+    char ts[48];
+    snprintf(ts, sizeof ts, "%s   %s", s_version, DatumDDMMYYYY ? BUILD_TIMESTAMP_D : BUILD_TIMESTAMP_US);
+    char *ut = strstr(ts, " UT");
+    if (ut)
+        *ut = 0;
+    LCD_FillRect(LCD_MakePoint(10, 257), LCD_MakePoint(10 + FONT_GetStrPixelWidth(FONT_FRAN, ts), 257 + FONT_GetHeight(FONT_FRAN)), bg);
+    FONT_Write(FONT_FRAN, LCD_GRAY, bg, 10, 257, ts);
 }
 
 // Ethernet status in place of the version text (bottom left) while the web
@@ -1053,7 +1053,7 @@ static void MenuRTC(void)
 
     WaitRelease();
     if (NoDate == 1)
-        date = 20181001;
+        date = 20261226;
     else if (!TestRTCpresent())
     {
         date3 = CFG_GetParam(CFG_PARAM_Date);
@@ -1061,8 +1061,8 @@ static void MenuRTC(void)
 
         if ((date3 <= 19800101) || (date3 > 20803112))
         {
-            date3 = 20181001;
-            time3 = 1012;
+            date3 = 20261226;
+            time3 = 2137;
         }
         date = date3;
         time3 = GetInternTime(&second);
@@ -1075,6 +1075,7 @@ static void MenuRTC(void)
         date = date3;
     else
     { // Cancel: no date
+        s_clockSet = 0;
         CFG_SetParam(CFG_PARAM_Date, date3);
         CFG_Flush();
         return;
@@ -1091,7 +1092,9 @@ static void MenuRTC(void)
     else
     {
         SetInternTime(time);
+        s_clockSet = 1; // shown on the main screen until the reset
     }
+    NoDate = 0;
 
     UI_Begin("Date/Time");
     UI_End();

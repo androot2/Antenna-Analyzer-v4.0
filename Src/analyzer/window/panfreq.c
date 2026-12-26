@@ -286,7 +286,7 @@ bool PanFreqWindow(uint32_t *pFkhz, BANDSPAN *pBs, bool autoSpanOn)
     bool isUpdated = false;
 
     UI_Button_t k[P_COUNT];
-    k[P_CANCEL] = UI_BarButton(0, "Cancel", UI_NORMAL);
+    k[P_CANCEL] = UI_BarButton(0, "CANCEL", UI_NORMAL);
     k[P_OK] = UI_BarButton(1, "OK", UI_PRIMARY);
     for (int i = 0; i < 12; i++)
         k[P_NUM + i] = (UI_Button_t){.x = NUMKEYX(i % 3), .y = NUMKEYY(i / 3), .w = NUMKEYW, .h = NUMKEYH, .label = numtxt[i], .flags = UI_F_CENTER};

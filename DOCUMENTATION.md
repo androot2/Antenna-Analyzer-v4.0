@@ -829,6 +829,8 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
   The ANDROOT v4.0 changes are one commit on top of the original history.
 - Not published (`.gitignore`): `.backup/`, `obj/`, `bin/`, `.claude/`, `tools/emu/o/` (test screenshots), `Src/Inc/build_timestamp.h`
   and the Polish documentation `DOKUMENTACJA.md`, which is kept locally; this English `DOCUMENTATION.md` replaces it on GitHub.
+- Release **v4.0** (tag `v4.0`, commit f8e5d3d, built 2026-12-26 15:44 UT) with `ANDROOT_v4.0.hex` and `ANDROOT_v4.0.bin`.
+  The build time stamp now also carries the git revision (`HGREV` in `build_timestamp.h`, made by `gen_timestamp.sh`).
 - Screenshots of the device were added in `screens/` (chapter 1). The README describes the features in short sections interleaved with them, with `logo1.png` as a banner.
 
 ---
@@ -917,6 +919,7 @@ Otherwise make stops with "No rule to make target".
 **A new `.c` file** must be added to the `SRC` list in the `Makefile`.
 
 ### Flashing
+- Ready-made files: [Releases](https://github.com/androot2/Antenna-Analyzer-v4.0/releases) (`ANDROOT_v4.0.hex`, `ANDROOT_v4.0.bin`; the `.bin` goes to `0x08000000`, e.g. by drag and drop onto the ST-LINK USB drive).
 - `flash_release.bat`: ST-LINK Utility (`ST-LINK_CLI.exe -P bin\release\F7Discovery.hex -Rst`).
 - `flash_release_jlink.bat`: J-Link.
 - Or Run/Debug in CubeIDE.

@@ -14,8 +14,21 @@ Main changes against AKF-1.04:
 - New windows: Signal Level, Quartz, L/C meter (AUTO / L / C), DSP audio FFT, Tetris, 3D cube, Ethernet screen view in a browser.
 - PC screen emulator with tests (`tools/emu`): the real firmware renders its screens to PNG without the board.
 
-Full description, change history, design decisions and test procedure (in Polish):
-[DOKUMENTACJA.md](DOKUMENTACJA.md).
+Full description, change history, design decisions and test procedure:
+[DOCUMENTATION.md](DOCUMENTATION.md).
+
+Screenshots (directory [`screens/`](screens)):
+
+| | | |
+|---|---|---|
+| ![Main menu](screens/main_screen.png) | ![Frequency sweep](screens/freq_sweep.png) | ![Multi SWR](screens/multi_svr.png) |
+| Main menu | Frequency sweep | Multi SWR |
+| ![Tune SWR](screens/tune_svr.png) | ![L/C meter](screens/lc_meter.png) | ![OSL calibration](screens/calibration.png) |
+| Tune SWR | L/C meter | OSL calibration |
+| ![Settings](screens/config1.png) | ![Audio FFT](screens/audio.png) | ![SSTV](screens/sstv.png) |
+| Settings | DSP: audio FFT and waterfall | SSTV receive |
+| ![Morse](screens/morse.png) | ![Tetris](screens/tetris.png) | ![Web view](screens/webaccess.png) |
+| Morse decoder | Tetris | Screen view in a web browser |
 
 Build: STM32CubeIDE 2.3.0 (GNU Tools for STM32 14.3) or `make` with that toolchain in PATH.
 License: GPL v3 (see [LICENSE](LICENSE)), as the original project.

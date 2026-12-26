@@ -1,0 +1,968 @@
+# EU1KY Antenna Analyzer: version ANDROOT v4.0
+
+Firmware documentation for the EU1KY antenna analyzer on the STM32F746G-Discovery board.
+It describes the current version and the differences from the starting point, firmware AKF-1.04
+([EU1KY/Analyzer_EU1KY_CEC_AKF](https://github.com/EU1KY/Analyzer_EU1KY_CEC_AKF)).
+
+Contents:
+1. Description
+2. How it works now
+3. Change history (since AKF-1.04)
+4. Known issues, pitfalls and design decisions
+5. How to build, flash and test
+
+---
+
+## 1. Description
+
+An antenna analyzer (HF/VHF/UHF) that measures impedance Z = R + jX, SWR, return loss,
+|S21|, TDR, and L/C and quartz crystal parameters. It descends from the EU1KY AA v3 project (Yury Kuchura).
+Later changes came from DH1AKF (RTC, battery, TDR, quartz, screenshots) and
+KD8CEC (L/C measurement, S21, WSPR/FT8). Version AKF-1.04 was the starting point of this project.
+
+**Measurement principle.** The Si5351 synthesizer produces two signals:
+- the measurement signal F, fed to the bridge;
+- the LO signal, offset by the intermediate frequency IF.
+
+Mixers move the voltages V (across the load) and I (across the sense resistor) to the IF in the audio band.
+The WM8994 codec samples them in stereo at 48 kHz through SAI2. Z is computed from the amplitudes and the V/I phase
+difference and then corrected with the OSL calibration (Open/Short/Load).
+
+**Hardware**
+- STM32F746G-Discovery: Cortex-M7 216 MHz, 320 KB RAM, 1 MB Flash.
+- 8 MB SDRAM, holding the frame buffers.
+- 480×272 LCD with FT5336 touch.
+- WM8994 codec: LINE_1 input, headphone output, MEMS microphones.
+- Connectors: SD card, USB HS, Ethernet (PHY LAN8742A, RMII).
+- Analyzer shield with the synthesizer, bridge, mixers and a GPIO beeper.
+
+**Environment**
+- STM32CubeIDE 2.3.0 with GNU Tools for STM32 14.3.rel1 and make. The project is built with its own `Makefile`.
+- STM32F7 HAL 1.1.0, BSP STM32746G-Discovery (with the fixes described below), CMSIS-DSP, FatFs.
+- lwIP 2.1.3 (added in this version).
+- Compiler flags: `-mcpu=cortex-m7 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Os -ffunction-sections -fdata-sections`.
+  The linker uses `--gc-sections`, `nano.specs` and the script `Src/Sys/STM32F746NGHx_FLASH.ld`.
+- Git repository: https://github.com/androot2/Analyzer_EU1KY_CEC_AKF (fork of EU1KY/Analyzer_EU1KY_CEC_AKF, branch `master`).
+
+The version is defined in one place, `config.h`:
+- `FW_VERSION` ("4.0") is shown on the main screen as "ANDROOT v4.0" (`DrawVersion()` in `mainwnd.c`);
+- `FW_VERSION_NUM` (400, version × 100) is written to the configuration file as `CFG_PARAM_VERSION`.
+
+Next to the version there is one date (`DateTime()`):
+- with an RTC: the current date and time in orange;
+- without an RTC: the build date and time from `Src/Inc/build_timestamp.h` in grey.
+
+**Screenshots** are in the `screens/` directory (taken on the device or in the web screen view):
+
+| File | Screen |
+|---|---|
+| `main_screen.png` | main menu 5×4, address of the web screen view at the bottom |
+| `freq_sweep.png` | FREQ SWEEP |
+| `multi_svr.png` | MULTI SWR |
+| `tune_svr.png` | TUNE SWR bar |
+| `lc_meter.png` | L/C METER |
+| `calibration.png` | OSL calibration with the measurement quality lines |
+| `config1.png` | Settings menu |
+| `audio.png` | DSP: audio FFT and waterfall from the microphones |
+| `sstv.png` | SSTV receive |
+| `morse.png` | MORSE decoder |
+| `tetris.png` | TETRIS |
+| `webaccess.png` | screen view in a web browser over Ethernet |
+| `logo1.png` | IQ logo |
+
+---
+
+## 2. How it works now
+
+### 2.1 Directory structure
+
+| Directory | Contents |
+|---|---|
+| `Src/main.c` | start-up: clock, MPU, cache, FMC, SD, configuration; `Sleep()`, `WARNING*()`, menu loop |
+| `Src/Inc/` | `main.h` (declarations of `Sleep`, `autosleep_timer`), `crash.h`, `build_timestamp.h`, HAL configuration |
+| `Src/analyzer/dsp/` | `dsp.c`: IQ measurement; `sound.c`: sounds and music through the codec; `audioirq.c` |
+| `Src/analyzer/gen/` | synthesizer `si5351.c` (and `si5351_hs.c` for WSPR), `gen.c` (F/LO and harmonics), `fmmod.c` (FM/AM modulation) |
+| `Src/analyzer/lcd/` | `LCD.c` (double buffering), `ui.c` (common look and buttons), `font.c`, `touch.c`, `smith.c`, bitmaps |
+| `Src/analyzer/osl/` | OSL and HW calibration (`oslfile.c`), matching (`match.c`) |
+| `Src/analyzer/config/` | configuration parameters, file on the SD card, Config screens |
+| `Src/analyzer/window/` | function screens (see below) |
+| `Src/analyzer/net/` | Ethernet + lwIP (`net.c`), screen view server (`httpview.c`, page `httpview_page.html`) |
+| `Src/analyzer/uartcomm/` | remote control: AA-600 protocol (`aa600emul.c`), NanoVNA (`nanovna.c`, `shell.c`) |
+| `tools/emu/`, `tools/icon/` | screen emulator and tests (chapter 5), menu tile scripts |
+| `screens/` | screenshots of the device (chapter 1) |
+| `Src/lwip/` | lwIP 2.1.3 sources (`src/`) and port (`port/lwipopts.h`, `port/arch/cc.h`) |
+| `Src/BSP/`, `Src/STM32F7xx_HAL_Driver/`, `Src/CMSIS/`, `Src/fatfs/`, `Src/USB*` | ST and third-party libraries |
+
+### 2.2 Start-up and main loop
+`main()` runs in order:
+1. `MPU_Config()`;
+2. cache enable;
+3. `HAL_Init()` and clock setup;
+4. disabling the unused FMC bank 1 (`FMC_Bank1->BTCR[0]`, see chapter 4);
+5. `LCD_Init()`, touch, GPIO;
+6. SD card mount and `CFG_Init()`;
+7. `GEN_Init()` and `DSP_Init()`, which also loads the calibration files;
+8. logo, then `MainWnd()`.
+
+`Sleep(ms)` is the basic wait in all windows. It calls:
+- `NET_Poll()` for Ethernet;
+- the NanoVNA protocol handler;
+- automatic screen blanking.
+
+When Ethernet is off, the CPU sleeps in sleep-on-exit mode. When it is on, `Sleep` waits in 1 ms steps with `WFI`.
+Windows that wait with `HAL_Delay` must call `NET_Poll()` themselves. `tetris.c`, `audiofft.c`, `morse.c` and `sstv.c` do so.
+
+### 2.3 Measurement: IQ at fs/4 (`dsp/dsp.c`)
+
+Constants (`dsp.h`, `dsp.c`):
+
+```c
+#define FSAMPLE   I2S_AUDIOFREQ_48K  // 48 kHz
+#define IQ_FREQ   12000.0f           // IF = fs/4
+#define NSAMPLES  192                // default block length (stereo frames)
+#define NSAMPLES_MAX 768
+#define NDUMMY    8                  // skipped start of a block (in words, i.e. 4 frames)
+#define MAXNMEAS  20                 // max. number of averaged blocks
+```
+
+`gen.c` sets the LO so that the IF is `DSP_GetIF()`, i.e. 12 kHz.
+
+**Demodulation of one block.** At IF = fs/4, `DSP_IQ(channel)` needs no multiplications:
+- the references are cos = {1, 0, −1, 0} and sin = {0, 1, 0, −1}, so adding and subtracting samples is enough;
+- only whole periods are used, i.e. a sample count divisible by 4.
+
+```c
+for (n = 0; n < nuse; n += 4) {
+    i_acc += p[0] - p[4];   // samples n and n+2
+    q_acc += p[2] - p[6];   // samples n+1 and n+3
+    p += 8;                 // interleaved stereo
+}
+```
+
+Optional Hann window (`CFG_PARAM_IQ_WINDOW`):
+- lower side lobes, i.e. better rejection of strong signals near the IF;
+- 1.5 times wider noise bandwidth;
+- the window gain is compensated.
+
+**Acquisition (`DSP_SampleBuf`).** Before each block the SAI receiver is disabled and its FIFO flushed.
+This way a block starts at the left slot, holds no stale data, and the L/R channels never swap.
+A block with an overrun (OVRUDR) is acquired again, at most 4 times (`DSP_SAMPLE_RETRIES`).
+When the codec does not answer at all, silence is measured and the user sees a `WARNINGF` once.
+Other windows get raw samples through `DSP_SampleBuf(buf, frames)`, e.g. the FFT in `spectr.c`.
+
+**Averaging (`DSP_Acquire(n)`)**
+1. Acquire n blocks; V and I are stored for each.
+2. Compute the V/I ratio of every block. Blocks more than 3σ of a robust measure (median and MAD) away
+   are rejected when there are at least 5 blocks.
+3. Vector average: phase = arg(Σ V·conj(I)), amplitude = Σ|V| / Σ|I|.
+   The absolute phase of a block relative to the sampling clock does not matter, as it cancels in V/I.
+4. `DSP_Finish()` applies the HW correction (`OSL_CorrectErr`), converts to dB and degrees and computes Z.
+
+**Measurement functions.** All variants share the same acquisition path:
+- `DSP_Measure(f, errCorr, osl, n)`: normal measurement;
+- `DSP_MeasureTrack()`: S21, I channel only;
+- `DSP_MeasureLC()`: L/C meter.
+
+**Diagnostics (to watch in the debugger).** Variables `dbg_overruns`, `dbg_rejected`, `dbg_blocks`, `dbg_spread` and `dbg_phsd`.
+
+**Block length and number of scans.** Each measurement point uses `IQ N samples` frames times N blocks:
+- a longer block narrows the bandwidth (a "narrower" IF) and gives less noise;
+- more blocks allow rejecting impulse interference.
+
+The default block has 192 frames (4 ms). The number of blocks depends on the Si5351 harmonic of the point (`GEN_Scans`):
+N on the 7th harmonic, N − 2 on the 5th, N − 4 on the 3rd, N − 6 on the fundamental, at least 1 (change history 2026-12-26).
+
+**Waiting for the Si5351 PLL lock** (`gen/si5351.c`):
+- Every frequency change reprograms a PLL and resets it (register 177). PLL A drives CLK0 and CLK2, PLL B drives CLK1 (LO).
+- `si5351_set_pll` remembers the LOL bit of the reset PLL. At the end of `si5351_set_freq`, `si5351_wait_lock()` reads status register 0
+  until that bit clears, at most `SI5351_LOCK_TMO_MS` = 10 ms.
+- It waits only for the PLL that was reset, so an unused PLL does not slow the measurement down.
+- This applies to all measurements, the generator and S21 (`GEN_Set*Freq`). The WSPR driver (`si5351_hs.c`) is unchanged.
+- Timeouts are counted in `si5351_lockTimeouts`. They only occur above the working limit of the PLL and cost 10 ms per point.
+- An I2C read error gives status 0, which is treated as a locked PLL, so it causes no waiting.
+
+**Harmonics** (`GEN_Harmonic` in `gen.c`): the fundamental up to "SI5351 max freq", then the 3rd harmonic up to 3 × max,
+the 5th up to 5 × max, and above that the 7th when Config "7th harmonic" is On (else still the 5th).
+
+### 2.4 Display: double buffering (`lcd/LCD.c`)
+
+- SDRAM holds two ARGB8888 buffers (480×272×4 B). LTDC layer 0 shows the "front" buffer.
+  All drawing functions write to the hidden "back" buffer, so a half-drawn screen (e.g. a cleared
+  background without text) is never visible.
+- A buffer swap changes the layer address with a reload during vertical blanking (vblank), so the image does not tear.
+- Drawn areas are tracked as bands of 16 lines with an x range (dirty bands). After a swap,
+  DMA2D copies only those areas to the new back buffer (`finish_flip`). Windows that draw the screen
+  incrementally therefore work unchanged.
+- The screen is presented in three ways:
+  - `LCD_Present()`: explicitly, at the next vblank;
+  - `LCD_BeginFrame()` and `LCD_EndFrame()`: an atomic frame, used by `UI_Begin` and `UI_End`;
+  - automatically from the LTDC line interrupt: when nothing was drawn for `LCD_AUTO_QUIET_MS` (4 ms),
+    but no later than `LCD_AUTO_MAX_LATENCY_MS` (100 ms) after the first change.
+    That is why old windows needed no rework.
+- All drawing functions use one coordinate transform (orientation 0 or 180°)
+  and one consistent clipping to the screen.
+- The BSP (`stm32746g_discovery_lcd.c`) draws into `LCD_GetDrawBuffer()`, not into the active layer.
+- Direct access:
+  - `LCD_BeginRaw()` and `LCD_EndRaw(x1,y1,x2,y2)`;
+  - `LCD_EndRawNoCopy()`: without the copy back, for full-screen animations.
+- Shared DMA2D functions, the only place outside `LCD.c` that writes DMA2D registers:
+  - `LCD_DMA2D_CopyStart()`;
+  - `LCD_DMA2D_Wait()`, aborting the transfer after 50 ms;
+  - `LCD_DMA2D_ToRGB565()`, with D-cache invalidation.
+
+AKF-1.04 for comparison:
+- two LTDC layers, drawing directly into the visible layer with BSP functions;
+- clearing and redrawing were visible as flicker;
+- the 180° rotation was applied twice in some functions.
+
+### 2.5 Common look and buttons (`lcd/ui.c`, `ui.h`)
+
+All screens share one dark style:
+- palette: `UI_BG`, `UI_TILE`, amber accent `UI_ACC`, `UI_WARN`;
+- a 44 px title bar, tiles and cards.
+
+Function screens keep the background and colours of the Daylight/Inhouse theme, but buttons are always dark tiles.
+Button labels are short upper-case words (EXIT, SNAP, FREQ, MENU, …).
+
+```c
+typedef struct {
+    int16_t x, y, w, h;
+    const char *label, *sub;
+    uint8_t style;    // UI_NORMAL, UI_PRIMARY, UI_SELECTED, UI_DANGER
+    uint8_t flags;    // UI_F_CENTER, UI_F_SMALL, UI_F_HIDDEN, UI_F_OFF, UI_F_SUBNEXT, ...
+    uint16_t repeat;  // 0: action on release; >0: auto repeat
+} UI_Button_t;
+```
+
+| Function | Use |
+|---|---|
+| `UI_Begin(title)` / `UI_End()` | new screen, shown at once as a whole |
+| `UI_DrawButton(s)` | drawing |
+| `UI_HitTest(b, n)` | touch read, "pressed" look until release, `.repeat` handling |
+| `UI_HitTap(b, act[], n)` | flash, click, `act[i]()`, wait for release (formerly `TEXTBOX_HitTest`) |
+| `UI_HitHeld(b, n, pt)` | action at every read while held, e.g. frequency steps (formerly `hit.c`) |
+| `UI_FindButton`, `UI_SetLabel` | find a button, change a label |
+| `UI_AREA_BTN(...)` / `UI_EDGE_BTN(...)` | button geometry compatible with the old `HitRect` and `TEXTBOX` |
+| `UI_Click()` | click: codec sound and a 20 ms GPIO beep (when enabled) |
+
+A subtitle (`.sub`) is drawn under the label; on a tile too low for two lines, or with `UI_F_SUBNEXT`, it goes on the label line
+(right aligned, or right after the label with `UI_F_SUBNEXT`).
+
+Helpers:
+- touch (`touch.c`): `TOUCH_WaitRelease()`, `TOUCH_KeepAwake()` (restarts the blanking timer)
+  and `TOUCH_SetVirtual()` (touch from the browser);
+- `TRACK_Beep()` is declared in `ui.h`.
+
+### 2.6 Main menu (`window/mainwnd.c`, `guicontrol.h`)
+The image `bitmaps/mainimg.h` is a 5×4 grid of tiles. It is generated by the user's external script `make_icons.py`;
+two tiles (FLIP, CUBE) were added with a script.
+The touch areas are defined by `TILE_AREA(row, col)` in `guicontrol.h`, without dead zones between tiles.
+
+| | col 0 | col 1 | col 2 | col 3 | col 4 |
+|---|---|---|---|---|---|
+| 0 | FREQ SWEEP | SINGLE FREQ | MULTI SWR | TUNE SWR | FIND SIGNAL |
+| 1 | S21-GAIN | TDR | QUARTZ | L/C METER | WSPR/FT8 |
+| 2 | SSTV | MORSE | DSP (audio FFT) | RF GEN | SNAPSHOT |
+| 3 | USB HS | TETRIS | 3D CUBE | FLIP SCREEN | CONFIG |
+
+The bar under the tiles (y 256–271) holds:
+- the version, or the network status and IP address (`DrawNetStatus`);
+- one date: the RTC time, or the build date without an RTC;
+- the battery indicator with the voltage. In the Battery menu, HIDE/SHOW hides it.
+
+The Settings menu has Colours, Config, Calibration, Battery and Date/Time.
+The Calibration menu has OSL Calibration, HW Calibration, S21 Gain Calibration, Oscillator Test and Signal Level.
+
+### 2.7 Function screens (`Src/analyzer/window/`)
+
+| File | Function | Changes in this version |
+|---|---|---|
+| `panvswr2.c` | FREQ SWEEP, QUARTZ | Graph updated point by point (FAST/AUTO). The last points as a "comet" with a 24 px tail (`COMET_LEN`). Marker as a red line, M1–M3, and a semi-transparent F/Z/SWR/MCL/Q box on the marker side. One FAST/FINE/STOP button. Two menus: EXIT MENU LOG TYPE FREQ FAST and the rest. SWR scale up to 30 for LOG. Own settings (`PAN_F1`, `PAN_SPAN` in kHz), saved on exit and after FREQ. Without a saved span: about f/3 (`DefaultSpan`). Shared span functions: `SpanNear`, `SpanCover`, `SpanFromKhz` (kHz from the settings → enum), `SpanFits` (does the sweep fit in FMIN–FMAX, also used by `panfreq.c`). M1–M3 curves (`rx00N.yhw`) store the span in kHz (`RXP_MAGIC` 58). Frequency axis labels get as many decimals as needed for neighbouring labels to differ (at most 3); when longer than 5 characters, every other grid line is labelled. QUARTZ: window in the `ui.h` style (details in the history, 2026-12-25). |
+| `multiswr.c` | MULTI SWR | Split out of `panvswr2.c` (2026-12-24). The band of each line is stored in kHz (100 kHz … 10 MHz), 0 = none. |
+| `measurement.c` | SINGLE FREQ, TUNE SWR | New buttons. Faster touch response: the wait without a connected load ends on touch. Fixed frequency format (500 kHz is no longer 500 MHz). TUNE SWR: shaded bar with a 1–30 scale (colour by SWR, `tb_*`), a measurement in every loop pass (up to 4 blocks, about 50 readings/s), the bar glides to the value and only changed columns are drawn. |
+| `trackspectr.c` | S21-GAIN | Warning instead of a halt when the calibration is missing, EXIT sound. `S21_SPAN` in kHz. |
+| `tdr.c` | TDR | SCALE, SET Vf, rearranged scale, stopping keeps the graph, T: Mag: labels. |
+| `measurelcr.c` | L/C METER | Ranges 0.1M…25M at the top, the result below them. On the left a mode box with a coil or capacitor symbol (AUTO label in automatic mode) and Range, Test F, Rs, Xs and E. On the right the calibration state, or the CONFIG panel ("− Probe A +", SHORT, LOAD, OPEN, APPLY and state). At the bottom EXIT, MODE (AUTO → L → C), SNAP and CONFIG, all of equal width. |
+| `spectr.c` | FIND SIGNAL | Own 512-point FFT (93.75 Hz/bin) in SDRAM through `DSP_SampleBuf`, instead of the dead FFT of the old `dsp.c`. PEAK button with the level in dBm, fixed SPECT/AUTO logic and refresh. |
+| `generator.c` | RF GEN | FM 1 kHz with 5 kHz deviation and AM 1 kHz without blocking (`gen/fmmod.c`). The frequency is saved to the card when the step button is released, not at every step (TUNE SWR likewise). |
+| `weaksignal.c` | WSPR/FT8/JT65 | New look. |
+| `sstv.c` | SSTV (new) | Robot36 image receive from the MEMS microphones. |
+| `morse.c` | MORSE (new) | CW decoder: Goertzel filter bank 300–1200 Hz, automatic tone and speed, SAVE to `/aa/morse.txt`. |
+| `audiofft.c` | DSP (new) | 2048-point FFT and waterfall from the microphones, L+R/Mic1/Mic2, range 8/4/2/1 kHz. |
+| `tetris.c` | TETRIS (new) | Portrait screen, controlled by touch or by the browser keyboard. |
+| `cube.c` | 3D CUBE (new) | Software-textured 3D cube, "crawl" style scrolling text, an original fanfare (`SND_Music*`), image composed in bands in internal RAM (60 fps). |
+| `panfreq.c` | frequency and span entry window | Does not save the sweep settings; the calling window does. Parameter `autoSpan` (sweep only): changing the frequency sets a span of about f/3 until `<<` `>>` or a band key is used. A band key picks the smallest span covering the band (`SpanCover`). |
+| `siglevel.c` | Signal Level (calibration menu, new) | Peak of I and V at the codec input in dBFS vs. frequency (216 points from Band FMIN to FMAX, `DSP_Measure(f, 0, 0, 1)` without correction, `dbg_min`/`dbg_max`). Red line: clipping (−0.3 dBFS). Dashes: Si5351 changes to the 3rd, 5th (and 7th) harmonic. The previous scan is dimmed, to compare Open, Short and 50 Ω. PGA and max/min of I and V below the graph. STOP and BACK work during the scan. Used to decide about automatic PGA. |
+| `oslcal.c`, `keyboard.c`, `num_keypad.c`, `screenshot.c`, `config.c` | calibration, keyboards, frequency entry, screenshots, Config | New look. DELETE in the screenshots has the `UI_DANGER` style. |
+
+### 2.8 Sound (`dsp/sound.c`)
+The WM8994 codec is configured for the LINE_1 input and the headphone output at the same time
+(`BSP_AUDIO_IN_OUT_Init`; the BSP was fixed to accept LINE_1).
+SAI2 A runs as TX master, and DMA2 Stream4 is driven by registers, without interrupts.
+
+API:
+- `SND_Play(SND_CLICK | SND_TICK)`;
+- `SND_Tone(hz)` and `SND_ToneOff()`: SWR tone in TUNE SWR;
+- `SND_MusicStart`, `SND_MusicPoll` and `SND_MusicStop`: 3 voices with MIDI notes.
+
+The existing GPIO beeper sounds are unchanged. `SND_CODEC 0` in `sound.h` disables the codec sound.
+
+### 2.9 Generator modulation (`gen/fmmod.c`)
+**FM**
+- TIM7 interrupt 6 kHz → DMA1 Stream6 → I2C1 400 kHz.
+- The Si5351 PLLA registers 30..33 are written, about 6000 writes per second.
+- Below 112.5 MHz the PLL is moved to the middle of the P1 block, and MS0/MS2 are recalculated.
+- The Si5351 fundamental is the frequency divided by the harmonic in use (`GEN_Harmonic`).
+
+**AM**: 100 %, 1 kHz square wave made by switching the CLK0 and CLK2 outputs (register 3) through the same path.
+
+Modulation is stopped before handling every touch (`FMMOD_Stop`).
+
+### 2.10 Screen view over Ethernet (`net/`)
+Enabled in Config → Comm → `HTTP screen` (`CFG_PARAM_HTTP_ENABLE`, default Off). Works without a restart.
+
+- `net.c`:
+  - legacy HAL ETH, PHY LAN8742A (address 0), RMII;
+  - polling without an operating system;
+  - DHCP with AutoIP fallback;
+  - MAC derived from the CPU UID.
+- `httpview.c`: raw TCP on port 80.
+  - `/`: the page;
+  - `/fb?s=N`: an RLE-compressed RGB565 frame (204 when unchanged; 503 when the server is busy);
+  - `/t?d=&x=&y=`: touch;
+  - `/k?c=L|R|U|D|S|P&d=`: keys;
+  - the `X-View` header passes the orientation: Tetris sets a portrait view.
+- Page: `httpview_page.html`. After a change, regenerate `httpview_page.h` with `python mkpage.py` in that directory.
+- DMA buffers and the 262 KB frame buffer are in `.user_sdram` (uncached).
+
+### 2.11 Configuration (`config/config.c`)
+New parameters compared to AKF-1.04:
+
+| Parameter | Group | Values | Default |
+|---|---|---|---|
+| `CFG_PARAM_IQ_NSAMPLES` "IQ N samples" | Measure | 96, 192, 384, 768 | 192 |
+| `CFG_PARAM_IQ_WINDOW` "IQ window" | Measure | Off, Hann | Off |
+| `CFG_PARAM_CUBIC` "Cubic interp" | Measure | Off, On | On |
+| `CFG_PARAM_HARM7` "7th harmonic" | Synth | Off, On | Off |
+| `CFG_PARAM_PGA_GAIN` "PGA gain" | Analog/HW (hidden) | −15 … +30 dB in 3 dB steps, needs a restart | 12 |
+| `CFG_PARAM_HTTP_ENABLE` "HTTP screen" | Comm | Off, On | Off |
+
+"Sweep N scans", "Meas. N scans" and "OSL N scans" are the number of blocks on the 7th harmonic; lower harmonics use fewer
+(chapter 2.3).
+
+Loaded values outside the list are replaced by the defaults.
+Band FMIN must be in the range 100–500 kHz and a multiple of 100 kHz, otherwise 100 kHz is used.
+Band FMAX is limited to `MAX_BAND_FREQ` (2000 MHz since 2026-12-25, previously 1450 MHz).
+Both limits set the number of OSL points, while the OSL tables have the fixed size `OSL_ENTRIES`.
+The PGA gain is set by the new function `wm8994_SetGain()`.
+Previously the codec had a fixed 0 dB on IN1L/IN1R.
+
+### 2.12 OSL calibration (`osl/oslfile.c`)
+- The OSL tables are in SDRAM (`OSL_TABLES_IN_SDRAM 1`, section `.user_sdram`).
+- Calibration step: `OSL_SMALL_SCAN_STEP` below 150 MHz, `OSL_SCAN_STEP` = 300 kHz above.
+- Short, Load and Open are measured by one function, `osl_scan_std`.
+- Saving through `osl_save()`:
+  - checks the number of bytes written;
+  - on an error shows a warning, and the calibration works until power-off.
+- **Interpolation between calibration points** (`OSL_CorrectG`):
+  - with "Cubic interp" On: a 3rd-degree curve through the 4 points i−1…i+2 (`OSL_CubicInterpolation`, Lagrange, equally spaced points);
+  - with Off: a parabola through 3 points, as before;
+  - at the 150 MHz border (step change), in the first interval and at the band end, linear interpolation stays.
+- **HW correction** (`OSL_CorrectErr`): linear between the points of `errcorr.osl`.
+  Until 2026-12-25 a misplaced bracket made it inactive below 150 MHz (details in the history).
+- **File header** (`CAL_HDR`, 36 B; since 2026-12-25 in `X.osl`, `errcorr.osl`, `txcorr.osl` and `X.lc`):
+  - magic "KCAL" and version 2, i.e. firmware with IQ measurement;
+  - kind: HW, OSL, S21 or L/C (L/C has its own grid 0.1–30 MHz in 100 kHz steps, independent of the band);
+  - Band FMIN and FMAX at calibration time;
+  - point grid (150 MHz border, both steps), number of points and point size.
+
+```c
+typedef struct { uint32_t magic; uint16_t ver, kind; uint32_t fmin, fmax; uint32_t border, step_lo, step_hi; uint32_t count, esize; } CAL_HDR;
+static int osl_load(const TCHAR *path, int kind, void *data, UINT esize, UINT count, UINT full); // 0 OK, 1 no file, 2 error / no match
+```
+
+- Loading through `osl_load()`:
+  - **A file with a header** matches when FMIN and the grid are the same and it has at least as many points as needed.
+    A calibration made with a higher Band FMAX is therefore still good, as the same points come first in the file.
+  - **A file without a header** (older firmware) is used when it has exactly the expected size, or the size of the whole table
+    (`full`, only `X.osl` saved before 2026-12-25). The advice "Old calibration files … Recalibration advised" is shown.
+  - **No match:** the data is not used, and the message "Calibration does not match" shows the current settings
+    and the settings of the file, e.g.:
+
+```
+Now: 100 kHz - 1300 MHz, 5833 points
+HW errcorr.osl: old format, other settings
+OSL A.osl: 200 kHz - 1300 MHz, 5833 points
+Calibrate again: HW + OSL
+```
+
+  - At start-up (`DSP_Init`) HW and OSL are loaded between `OSL_ReportDefer(1)` and `OSL_ReportDefer(0)`, so one combined message appears.
+    Later (another OSL file selected, the S21 window) the message appears at once.
+    The same file with the same result is reported once per session.
+  - Saving a calibration with the current settings removes the problem.
+
+- **Measurement quality during calibration** (OSL, HW, S21; `oslcal.c`, functions `info_*`): two lines under the step buttons (y = 240 and 256).
+  - The first ("Now:"): the current point, i.e. `dbg_spread` (V/I spread between blocks, in %), `dbg_phsd` (phase spread in degrees)
+    and min/max of the codec input samples, separately for the I and V channels (`dbg_min[2]`, `dbg_max[2]`).
+  - The second ("Worst:"): the worst of these values over the whole scan.
+  - The lines are refreshed at most every 150 ms; the worst values are collected at every point.
+  - Red means reaching ±32000, i.e. close to clipping.
+  - The spread needs at least 2 blocks per point (Config: OSL N scans). With 1 block "-" is shown (`NAN`).
+  - Min/max are computed by `DSP_Sample()` from the samples used by `DSP_IQ`. `dbg_start()` resets them at the start of `DSP_Acquire` and `DSP_MeasureTrack`
+    (in S21 after the warm-up block).
+  - The frequency of the measured point is centred above the progress bar of the step and redrawn with the lines.
+  - **Cancel/Back works during a scan**: the scan stops at the next point, the stored calibration is loaded again and the window closes.
+
+- **Oscillator Test** (`mainwnd.c`, `OsciTest`/`TestLoopOsci`; calibration menu) finds the highest Si5351 frequency.
+  - During the test `SI5351_MAX_FREQ` = 300 MHz (`OSC_TOP_F`). Steps of 1 MHz from 200 MHz. At every point it waits for the PLL
+    (as in every measurement) and checks for a signal V > 0.3 mV.
+  - 3 equal passes on the fundamental (each from 90 % of the previous result) and 3 passes on the 5th harmonic
+    (with "7th harmonic" On: the 7th harmonic, 6.5…7 × fmax). The "Passes" box shows the result of every pass.
+  - Saved result (Save): minimum of the passes − 2 MHz, then the lower value from the list.
+  - CANCEL works during the test, also in the pauses (`osc_check_cancel`, `osc_pause`), and restores the previous `SI5351_MAX_FREQ`.
+    Save is hidden until the test ends.
+  - Save stores `SI5351_MAX_FREQ` and `BAND_FMAX`. If the result differs from the current limits, a red hint is shown under the result.
+    After Save the "Calibrate again" window appears and the analyzer restarts (`NVIC_SystemReset`), as Config does when Band FMAX changes.
+    The HW, OSL, S21 and L/C calibrations must be repeated, because the range of the OSL tables and the harmonic changeover move.
+    With the same limits Save changes nothing and does not restart.
+
+### 2.13 Error handling
+Recoverable errors do not halt the device. Available (`crash.h`, implemented in `main.c`):
+- `WARNING(title, text)` and `WARNINGF(...)`: a window with OK, after which the screen is restored and the operation aborted;
+- `WARNING_HOME(...)`: a full screen with a Home button, after which the menu is shown.
+
+`CRASH` is only for programming errors.
+Examples: no SD card (works with defaults), missing calibration file, no S21 signal,
+codec error, failed write.
+
+---
+
+## 3. Change history (since AKF-1.04)
+
+Dates are the days the changes were made. Until the move to git (2026-12-26) file copies were kept in a local `.backup/` directory (not published).
+
+### Starting point: AKF-1.04 (EU1KY/Analyzer_EU1KY_CEC_AKF)
+- The original EU1KY measurement (kept there as `dsp_oryg.c`):
+  - FFT `arm_rfft_fast_f32` on 512 samples, IF = 10031.25 Hz (bin 107);
+  - power from ±2 bins, phase from bin 107;
+  - `NDUMMY` 32.
+- The first IQ version in AKF-1.04 (`dsp.c`):
+  - multiplication by q15 cos/sin tables for IF = 4800 Hz, 512 samples;
+  - 4800/48000·512 = 51.2 periods, i.e. a non-integer number of periods and spectral leakage;
+  - SAI without resynchronisation (possible L/R swaps and stale data in the FIFO);
+  - magnitudes and phases averaged separately, which caused phase wrapping problems.
+- LCD with two layers, drawing in the visible layer.
+- Buttons from three different APIs: `textbox.c`, `hit.c`, `imgbutton.c`.
+- Errors halted the device (`CRASH`, "SYSTEM HALTED").
+
+### 2026-12-10: LCD double buffering and warnings instead of halts
+- New `LCD.c` (chapter 2.4). The BSP draws into the back buffer. The double rotation in 180° mode was removed.
+- Every `CRASH` for a recoverable error was replaced by `WARNING`/`WARNING_HOME`
+  (e.g. "No s21TX file"). This applies to `config.c`, `dsp.c`, `oslfile.c`, `si5351.c` and the windows.
+- The OSL tables were moved to SDRAM. Saving a calibration checks the result and warns on an error.
+
+### 2026-12-10–16: SSTV Robot36
+- Added `window/sstv.c` (receive from the microphones). At first it was not called; since 2026-12-17 it is under the SSTV tile.
+
+### 2026-12-16–17: new UI look
+- Added `lcd/ui.c` and `ui.h`, and reworked all menus, calibrations, keyboards, function screens and warning windows.
+
+### 2026-12-17: random image jumps (fixed)
+- **Symptom:** for tens of ms, content from another part of the screen appeared.
+- **Cause:** LTDC FIFO underrun, not a lack of RAM.
+- **Fix:**
+  - disabling the unused FMC bank 1, whose speculative reads blocked the SDRAM (AN4861);
+  - `REFRESH_COUNT` = 1105 for the 72 MHz SDRAM clock (previously 0x603, computed for 100 MHz).
+- The fix was confirmed on the hardware.
+
+### 2026-12-17: main menu 5×4
+- New `mainimg.h` graphics and `TILE_AREA` areas.
+- New tiles SSTV, MORSE, TETRIS.
+- DSP opens the new `audiofft.c`. The old DSP screen used the FFT that disappeared with the move to IQ and did not work.
+- `OSL_SCAN_STEP` changed to 300 kHz (user decision).
+
+### 2026-12-17: Morse decoder and codec sounds
+- Added `morse.c` and `sound.c`; clicks and the SWR tone also through the codec.
+
+### 2026-12-18: generator modulation and FIND SIGNAL
+- FM 1 kHz with 5 kHz deviation (confirmed on the hardware, 6000 writes/s), then AM 1 kHz without blocking (`fmmod.c`).
+- Fixed the FIND SIGNAL hang. `spectr.c` used FFT arrays that had 4 elements each after the move to IQ,
+  and `NSAMPLES` = 96 is not a power of 2, so the code wrote outside memory. `spectr.c` now has its own 512-point FFT.
+  The PEAK/SPECT/AUTO buttons and the refresh were also redesigned.
+
+### 2026-12-19: IQ, sweep, buttons, Ethernet, cube
+- **IQ** (chapter 2.3):
+  - IF 12 kHz = fs/4, without multiplications;
+  - selectable block length (`IQ N samples`), Hann window (`IQ window`);
+  - SAI resynchronisation before each block, re-acquisition of a block on an overrun;
+  - vector averaging with rejection of outlier blocks (median/MAD);
+  - `NDUMMY` 8 (previously 32);
+  - PGA gain in Config.
+- **FREQ SWEEP**: live drawing, comet, markers with a box, new menu with short labels, SWR 30 in LOG.
+- **All screens**: upper-case button labels, removed needless titles, aligned buttons
+  (TDR, L/C, TUNE SWR, FIND SIGNAL), fixed click sounds (doubled or missing).
+- **Frequency format**: entering 500 kHz gave 500 MHz (`generator.c`, `measurement.c`).
+- **Main menu**: battery indicator with the voltage, the `ANDROOT v4.0` label, the FLIP SCREEN tile.
+  DSP, Snapshots, USB and Flip were removed from Settings, as they are in the main menu.
+- **Ethernet**: screen view in a browser (chapter 2.10).
+- **3D CUBE**: cube with text. A drop from 60 to 19 fps was fixed by composing the image in bands in internal RAM
+  and `LCD_EndRawNoCopy` (the SDRAM is uncached).
+
+### 2026-12-20: clickable browser view, Tetris over the web, music
+- Touch from the browser (`TOUCH_SetVirtual`, minimum hold 80 ms, automatic release after 2.5 s of silence).
+- Keyboard (`HTTPV_Keys`) and a portrait view for Tetris.
+- Frame conversion to RGB565 through DMA2D.
+- A tune for the cube: an original fanfare, not someone else's piece.
+
+### 2026-12-20: code clean-up
+- **Removed dead modules:** `fftwnd.c`, `recandplay.c`, `bt.c`, `minivnaemul.c`, `STM32F7RTC.c`, `audiodsp.c`,
+  `rtc2.c`, `emrtc.c`, `FreqCounter.c`, `imgbutton(s).c`, `menufont.c` (font `FONT_MENUS`, broken
+  and unused), about 50 unused functions and 34 KB of unused bitmaps. About 9,500 lines in total.
+- **Kept at that time:** the ADF4350/ADF4351/Si5338A drivers (removed 2026-12-25).
+- **One button API:** `textbox.c` and `hit.c` were removed; all screens use `UI_Button_t` (chapter 2.5).
+- **Shared helpers:**
+  - `TOUCH_WaitRelease` instead of 70 empty `while (TOUCH_IsPressed());` loops;
+  - `UI_Click` instead of 5 copies of the click code; the beeper is 20 ms everywhere, previously 100 ms in some places;
+  - declarations of `Sleep` and `autosleep_timer` in `main.h`;
+  - DMA2D functions in `LCD.c`.
+- **SINGLE FREQ**: without a connected load the loop waited `Sleep(1000)` and lost short touches.
+  Now a touch ends the wait.
+
+### 2026-12-23: TUNE SWR bar
+- **Symptom:** the bar refreshed slowly and in jumps.
+- **Cause:**
+  - a measurement only in every 5th loop pass with `Sleep(10)`, and the bar jumped to the new value at once;
+  - in every pass the whole bar was redrawn with three rectangles.
+- **Now:**
+  - a measurement in every pass, `MEAS_NSCANS` limited to 4;
+  - the bar length glides to the value (35 % of the difference per reading);
+  - only changed columns are drawn, directly in the buffer through `LCD_BeginRaw`, with rotation support;
+  - the colour goes smoothly from green (up to SWR 1.5) through yellow (2) and amber (3) to red (from 5), with vertical shading, ticks and a 1/1.5/2/3/5/10/30 scale;
+  - the SWR text is refreshed at most every 150 ms, the tone as before on a change of more than 1 %.
+- **Test:** `tools/emu/t50.py [0|1]`.
+
+### 2026-12-23: sweep span
+- **Symptom:** after SINGLE FREQ, RF GEN, QUARTZ or FIND SIGNAL the sweep started with a ±1 kHz (or +2 kHz) span.
+- **Cause:** `PanFreqWindow()` saved `PAN_F1` and `PAN_SPAN` for every window, and those windows passed span 0.
+  Now every window keeps its own frequency, and only the sweep saves the sweep settings.
+- **Shortened span table:** after `BSVALUES` was cut to 20 values, the `BANDSPAN` enum still had 30 entries.
+  Names pointed to wrong values and ZOOM+ read past the table. The enum now matches the table (`_Static_assert`),
+  and the old names (`BS150`, `BS300`, `BS500`, `BS60M`, …) were replaced by the nearest ones.
+- **Sweep span:**
+  - `PAN_SPAN` stores kHz, not an index;
+  - without a saved value about f/3 is used (14 MHz → 4 MHz, 3.5 MHz → 1 MHz, 144 MHz → 40 MHz);
+  - a ZOOM change is remembered.
+- **Sweep FREQ window:** automatic f/3 span when the frequency changes. Band keys compute the span from the band width
+  instead of region tables; the dead `GetBS()` and the `FBW1`–`FBW3` tables were removed.
+  A band key outside the range no longer leaves the frequency in kHz instead of Hz.
+- **Test:** `tools/emu/t49.py`.
+
+### 2026-12-23: documentation and tools
+- The documentation file was created.
+- The emulator and test scripts and the menu tile scripts were moved to `tools/emu/` and `tools/icon/`,
+  with relative paths.
+- `t3.py` calls `AUDIOFFT_Proc` instead of the removed `FFTWND_Proc`.
+
+### 2026-12-24: fixes after an audit
+- **Calibration files of another size** loaded silently: the code only checked that it read the required number of bytes.
+  After a change of `OSL_SCAN_STEP` or Band FMIN/FMAX the points landed on wrong frequencies. Now `osl_load()`
+  compares the file size and warns (chapter 2.12).
+- **Screenshots:** `string0[10]` in the file list was 1 byte too short for the "dd mm yyyy" date. Changed to 12.
+- **TUNE SWR and RF GEN:** holding a step button wrote the configuration to the card at every step
+  (about 40 writes in 2 s). Now it is written on release (in test `t47`: 4 writes instead of about 44).
+- **Spans in kHz:** `S21_SPAN`, the Multi SWR bands and the M1–M3 headers were saved as a table index, which after
+  the table was shortened pointed to other values. Now they are saved in kHz (`SpanFromKhz`). The default `MULTI_2BW1` is 0
+  (the old 100000 meant "none", but is a table position today).
+- **`SpanFits()`:** one "sweep fits in the range" rule instead of two copies (`DefaultSpan` and `IsValidRange`).
+- **Multi SWR split out** into `multiswr.c` / `multiswr.h`. It has its own `pt` and span, so it does not change the sweep span.
+  `GetFrequency()` was removed, `SWR_SetFrequency()` is static, and `ClampInt()` is shared.
+  Foreign declarations were removed from `panvswr2.h`: `Tune_SWR_Proc` and `setup_GPIO` are in `measurement.h`, `Sleep` in `main.h`, and `multi_fr` is static now.
+- **Removed dead code:** `LCD_VLineMap`, `GPIO_CWPaddle_Setup` and `cw_status`, TIM4 code in `BeepTimer.c`, `Color5`,
+  the global `messwert` (shadowed by locals), the `BW` variable in `panfreq.c` (only written)
+  and the `BSSTR_TRACK`/`BSVALUES_TRACK` aliases in `trackspectr.c`.
+- **Test:** `tools/emu/t51.py` checks the OSL math (`OSL_Calculate`, `OSL_CorrectZ`) on a bridge model
+  with frequency-dependent errors. It also checks that a file of another size is not loaded.
+
+### 2026-12-25: fixes after a second audit (files from the card)
+- **Logo and SHOW in screenshots:** a PNG file was read whole into `bmpFileBuffer` (391,734 B) without a size check.
+  A larger file copied over USB overwrote SDRAM. Now such a file is not read: the logo is skipped,
+  and SHOW shows the warning "Picture too big".
+- **SHOW, read error:** the file was not closed. With `_FS_LOCK 1` this locked the card until a restart. Now `f_close` is on every path.
+- **SHOW, image size:** `PixPict(0, 0, …)` always read 480×272 pixels, also from a smaller image.
+  Now a smaller image is centred like the logo, and one larger than the screen gives a warning.
+- **Configuration:** Band FMIN < 100 kHz or too high an FMAX from a damaged `config.bin`
+  gave more OSL points than the tables hold. Now `CFG_Init` limits both values (chapter 2.11).
+- **Test:** `tools/emu/t52.py`.
+- **Bug from 2026-12-24, fixed:** `OSL_StoreFile` saved the whole `osl_data` table (all points up to 1450 MHz),
+  while loading expected points only up to Band FMAX. With FMAX < 1450 MHz every new calibration gave "Calibration does not match".
+  Now saving writes as many points as loading reads. Loading `X.osl` also accepts a file with the whole table: it has the same points in the same order,
+  so earlier calibrations work without repeating them. `t51.py` now checks saving and loading on a simulated card.
+
+### 2026-12-25: measurement quality during calibration
+- During the OSL, HW and S21 calibration the V/I and phase spread between blocks and the codec sample range are shown:
+  for the current point and the worst values of the scan (chapter 2.12). Used to judge noise and clipping.
+- `dbg_spread`/`dbg_phsd` are now `NAN` with 1 block. Until then they kept a stale value.
+- The step buttons in the OSL window are lower (52 px, every 58 px), and the hint moved to y = 222, to fit two lines.
+- **Test:** `tools/emu/t53.py` (the codec delivers an IQ tone with noise, the V channel close to clipping).
+
+### 2026-12-25: Oscillator Test with PLL waiting
+- Question: does waiting longer for the PLL lock allow going higher?
+  Answer from the code: the limit comes from the VCO range (at 290 MHz the PLL runs at 1160 MHz with 900 MHz in the datasheet). Every frequency change resets the PLL.
+  Waiting can only help just below the limit, where locking takes longer.
+- The Oscillator Test got 3 passes on the fundamental: normal, and waiting for the LOL bits up to 10 ms and up to 100 ms, with the result of each on the screen.
+- CANCEL did not react during the test (tens of seconds), because touch was only checked after the test. Now it is checked at every point and in the pauses.
+- Save with new limits warns about recalibration and restarts the analyzer (previously it saved silently, and the old calibration stayed).
+- **Test:** `tools/emu/t54.py`.
+- The same day, after a test on the board, the passes with PLL waiting (10 and 100 ms) were removed, as they gave no higher frequency.
+  3 equal passes remain as before, the top of the test is 300 MHz again, and the result lines and CANCEL stay.
+
+### 2026-12-25: calibration file header
+- Previously the size of `errcorr.osl` (HW) and `X.osl` was checked, but the message did not say how the settings differed,
+  and files from older firmware could not be told apart.
+- Now the HW, OSL and S21 files have the `CAL_HDR` header (chapter 2.12). At start-up one message shows
+  the current settings, the settings of the files and the list of calibrations to repeat (HW, OSL or both).
+- Files without a header still work if the size matches, but at every start-up an advice to repeat them is shown.
+- **Test:** `t51.py` (simulated card with file contents: header, old format, other FMIN, higher FMAX, one message at start-up).
+
+### 2026-12-25: waiting for the Si5351 PLL in all measurements
+- Previously a measurement started right after the PLL reset, without waiting (`Sleep(0)` in `GEN_SetMeasurementFreq` only serves background tasks).
+  Only the Oscillator Test waited 20 ms, so it measured under other conditions than the sweep.
+- Now the driver waits for the lock of the reset PLL after every frequency change (LOL bits, 10 ms timeout; chapter 2.3).
+  `Sleep(20)` in the Oscillator Test was removed: the test measures exactly like a normal measurement.
+- **Test:** `tools/emu/t55.py` (the real driver, a model of the chip on I2C).
+
+### 2026-12-25: Signal Level screen
+- The signal level changes with frequency, so automatic PGA is being considered. A measurement comes first: how many dB are missing at high frequencies
+  and how much headroom there is with Open and Short.
+- The PGA (`CFG_PARAM_PGA_GAIN`, `wm8994_SetGain`) is set once at start-up, equally for I and V.
+  The HW calibration knows the channel difference only at that gain, so changing the PGA during a sweep without a new calibration would give steps.
+- The new screen `siglevel.c` is the fifth tile of the calibration menu.
+  The tiles of that menu are now 40 px high. When a tile is too low for two lines, `UI_DrawButton` (`ui.c`) draws the subtitle on the right of the label line.
+- After a new HW and OSL calibration the S11 step at 810 MHz (changeover to the 5th harmonic at max 270 MHz) disappeared.
+  It appeared after adding the PLL wait, because the calibration had been made without waiting.
+- **Test:** `tools/emu/t56.py`.
+
+### 2026-12-25: HW correction below 150 MHz, cubic interpolation
+- **Bug in `OSL_CorrectErr`:** `(float)(fhz - FMIN / OSL_SMALL_SCAN_STEP) - idx` divided only FMIN.
+  At 14 MHz `factor` came out at about 1.4·10⁷, so the condition `-1 ≤ factor ≤ 1` failed and below 150 MHz the HW correction was never applied.
+  The results were right only because the OSL calibration was made under the same conditions and absorbed this error.
+  Now `(float)(fhz - FMIN) / OSL_SMALL_SCAN_STEP - idx`.
+  **After flashing, the OSL and L/C calibrations must be repeated**, because measurements below 150 MHz are now corrected by HW. The HW file need not be repeated.
+- **`OSL_CorrectG`:** 4-point cubic interpolation instead of a 3-point parabola. There is no parabola switch at the grid points any more.
+  No recalibration is needed, as only the reading of the table changes.
+- **FAST in the sweep** (`ScanRXFast`, `InterpSeg4`): the columns between measured points are computed with a cubic curve on Γ through 4 points.
+  A segment gets its final shape one step later, as it needs a point on each side.
+  The first and the last segment and the one next to a shortened last step use a parabola.
+- **Config "Cubic interp"** (`CFG_PARAM_CUBIC`, Measure, default On) switches both kinds of cubic interpolation. Off restores the parabola.
+- **Graph smoothing** (`UpdateSmooth`, mean of 3 columns, 7 above Band FMAX) is now computed on Γ, not on Z.
+  A mean of Z is pulled up by high impedances, e.g. 1000, 25 and 1000 Ω give 675 Ω, while Γ gives about 147 Ω, and it moves the SWR minimum.
+- **SWR minimum** (automatic cursor in `DrawVSWR`) is searched in the measured data (`values`), not in the smoothed data.
+  A narrow one-point dip is no longer lost in the mean. The curve is still drawn from the smoothed data.
+- **Test:** `tools/emu/t57.py`. On a fixture whose errors rotate by 360° every 3–5 MHz the OSL error is 0.16 % (cubic) vs. 0.86 % (parabola).
+  In FAST with step 8 on a sharp resonance: 4.0 % vs. 5.6 %.
+
+### 2026-12-25: L/C calibration made visible to the user
+- After the HW correction fix the L/C meter stopped measuring 470 pF at 10 MHz, while single freq measured correctly.
+  The L/C meter has its own calibration (`X.lc`, SHORT/LOAD/OPEN/APPLY in its menu), and the file had been made without the HW correction.
+  Nothing told the user that this calibration exists.
+- Now:
+  - entering the L/C meter without a calibration file shows "No L/C calibration" with instructions;
+  - `.lc` files have the `CAL_HDR` header (kind L/C). An old file works, but the advice "Recalibration advised: L/C" is shown;
+  - after the HW calibration a hint asks to repeat OSL and L/C;
+  - the message after Save in the Oscillator Test lists HW, OSL, S21 and L/C.
+- **Test:** `tools/emu/t58.py`.
+- **Frequency labels:** "Frequency: 10.0 MHz" only showed the start of the range, while the meter picks the test frequency within the range.
+  For L it searches from the top, hence e.g. "Test Freq 14700000 Hz". Now "Range: 10.0 - 15.0 MHz" and "Test Freq: 14.70 MHz" are shown.
+- **Quality figure E:** the loops computed the deviation from `im` of the point that ended the run instead of `MeasureIM[j]`.
+  An ideal coil got E ≈ 21 %. With E > 40 the result was marked "[E]", and with E > 100 "Out of range" appeared. Now E is the real spread in %.
+- An "open input" limit |1 − Γ| < 0.05 was added the same day and removed on 2026-12-26 (it narrowed the measurement range).
+
+### 2026-12-25: new L/C meter screen
+- **MODE: AUTO → L → C** (`LC_Mode` 2/0/1, default AUTO). In AUTO the kind of component follows from the majority of valid reactances in the range:
+  positive means a coil, negative a capacitor. The detected kind (`s_kind`) selects the L or C search and the symbol.
+- **CONFIG:** probe selection and calibration buttons (SHORT, LOAD, OPEN, APPLY) moved to a panel on the right half of the middle of the screen.
+  The CONFIG button opens and closes the panel, and the measurement goes on. With the panel closed its touch areas are disabled.
+- **Removed information:** the repeated result (L:/C:), V-MiliVolt, I-MiliVolt, im (same as Xs) and Magnitude diff.
+  The "MODE : C-Capacitance" text was replaced by a box with a coil or capacitor symbol drawn with lines (`DrawSymbol`).
+- **Test:** `tools/emu/t58.py` (AUTO with a coil and a capacitor, MODE cycle, CONFIG panel, screenshot `o/t58.png`).
+
+### 2026-12-25: new QUARTZ window
+- **Look like the rest of the UI:**
+  - title "Quartz", EXIT on the left, the action button on the right (CAL, after calibration MEASURE);
+  - an "Expected frequency" card with FREQ and GRAPH buttons (GRAPH only after a measurement);
+  - a steps card (1. CAL without the crystal, 2. crystal and MEASURE) with the scan progress bar;
+  - a results card in two columns: Fs, Fp, Rs, Q and Ls, Cs, C0;
+  - GRAPH shows the R/X graph of the last scan, a touch returns to the window;
+  - on the graph (the shared sweep function `DrawRX` with `SelQu = 1`) the X scale is on the left and the R scale on the right, both outside the graph.
+    R ≥ 1000 is shown in kΩ, e.g. 1.8k, as there are only 28 px on the right.
+    Previously the curves were shifted by 30 px against the grid (`rxx0 = 21` with the grid from `X0 = 51`), and both scales overlapped the graph.
+- **EXIT always works:** `ScanRX(selector, poll)` calls `QuPoll` at every point (progress bar and EXIT touch) and stops the scan.
+  Removed: a busy wait for a touch before the second step and `Sleep(2000)` pauses.
+- **Bugs fixed on the way:**
+  - `ScanRX` set `f1 = PAN_F1` (the sweep start) at its beginning, so the crystal scan was not around the entered frequency,
+    and the second scan was not around Fs. Now `QuSetRange(centre, span)` sets the range, honouring Config "Sweep center";
+  - Cs was computed from the crystal capacitance after subtracting the fixture capacitance. The antiresonance depends on the whole parallel capacitance, though,
+    so now Cs = 2·Ctot·(Fp − Fs)/Fs, with Ctot = crystal C0 + Cfix. On the model Ls came out 31 % too high, now 3 % too low;
+  - Fp came from the wide scan (one column = 2.5 kHz). Now an extra 10 kHz scan around Fp (maximum of R) gives it to a few Hz;
+  - Fs and Fp are cleared before a measurement. Without a resonance "No resonance found" is shown;
+  - a frequency change (FREQ) clears the calibration, as Cfix depends on frequency.
+- After exit `isMeasured = 0`, so the sweep does not show crystal data.
+- **Test:** `tools/emu/t59.py` (model of a 10 MHz crystal: Fs, Fp, Rs, C0, Ls, EXIT during a scan).
+
+### 2026-12-25: S11 graph scale in continuous mode
+- **Symptom:** the cursor box showed S11 −48 dB, while the graph axis ended at −1.1 dB and the curve was clipped.
+- **Cause:** in continuous mode (FAST/FINE) `holdScale = 1` freezes the `MIN_S11` scale so that it does not jump every scan.
+  The value could come from other data, though, e.g. after changing TYPE to S11 during scanning an old −1.05 dB stayed.
+- **Now** `DrawS11` always computes the minimum of the data, and a frozen scale only grows when the data goes lower. It never shrinks, so it still does not jump.
+- **Test:** `t57.py` (frozen −1.05 dB with a −48 dB dip gives −48 dB, a frozen −60 dB stays).
+
+### 2026-12-25: dead code removed
+- **ADF4350, ADF4351 and Si5338A drivers** (`gen/adf4350.*`, `adf4351.*`, `si5338a.*`, about 950 lines) were removed.
+  The synthesizer choice in `GEN_Init` was commented out and `CFG_PARAM_SYNTH_TYPE` was not in the menu, so the Si5351 always ran and the files were dropped from the firmware entirely.
+  Also removed: the commented-out choice block in `gen.c`, the `CFG_SYNTH_*` enum and the "is it Si5351" checks in `gen.c`, `fmmod.c`, `siglevel.c` and `config.c`,
+  and `isShowHiddenSi`, a copy of `isShowHidden`.
+  The `CFG_PARAM_SYNTH_TYPE` entry stays in the enum, because the configuration file on the card is indexed by position.
+- **Small items:** declarations of the non-existent `GetLCCal` and `OSL_CorrectLC`, the never-read `isMatch` (`measurelcr.c`),
+  `SWR_Exit` and `fxs` (`panvswr2.c`, unused after the QUARTZ rework), the `dB` table (`spectr.c`), `Tone` (`measurement.c`).
+  `dbg_phase` and `dbg_delta` (`dsp.c`) are now defined only with `DSP_DEBUG`.
+- **Commented-out code (about 240 lines) removed:** an old "1" glyph in `bdigits.c`; empty exception handlers of the UB library in `stm32_ub_system.c`
+  (the project has its own in `stm32f7xx_it.c`); `MX_TIM4_Init` (a frequency counter leftover) and an old `TIM5_IRQHandler` in `BeepTimer.c`;
+  `DrawSendingRateAndCheckStop` in `weaksignal.c`; the choice of 1…128 battery ADC averages in `stm32_ub_adc3_single.c` (256 stays);
+  a debug computation of the actual frequency (`#if 0`) in `si5351.c`; `SetMeasPointS21B` in `trackspectr.c`.
+  **`SmoothOSL`** (`oslfile.c`, commented out) stays: a diagnosis of jumps in the OSL table, possibly useful as an idea.
+- **How it was searched:** sections discarded by the linker (`bin/Release/F7Discovery.map`, "Discarded input sections"), checked with grep,
+  because that list also contains functions inlined by the compiler.
+- **Build pitfall:** after headers are removed, old `obj/**/*.d` files still point to them and make stops with "No rule to make target".
+  Those `.d` files must be deleted.
+
+### 2026-12-25: working on the 7th harmonic
+- **Config "7th harmonic"** (`CFG_PARAM_HARM7`, group Synth, default Off) replaced "BT speed", which changed nothing.
+  It uses the same position in the configuration file, and old speed values (9600 …) turn into Off at start-up.
+- **Si5351 harmonics** (`GEN_Harmonic` in `gen.c`, one place instead of six copies in `gen.c` and `fmmod.c`):
+  - fundamental up to "SI5351 max freq";
+  - 3rd harmonic up to 3 × max;
+  - 5th harmonic up to 5 × max;
+  - above that the 7th harmonic with On; with Off still the 5th.
+- With max 200 MHz and On: 1000–1450 MHz on the 7th harmonic, and the Si5351 works up to about 207 MHz instead of 290 MHz.
+  The signal is weaker (7th harmonic). The Signal Level screen shows this changeover with a dash at 5 × max.
+- The 7th harmonic only works when 5 × max < Band FMAX.
+- **After a change the HW, OSL and S21 calibrations must be repeated** (above 5 × max the signal changes). The calibration file header does not detect this.
+- **Test:** `t55.py` (harmonics with Off and On, 1400 MHz → Si5351 at 200 MHz).
+
+### 2026-12-25: band up to 2000 MHz
+- `MAX_BAND_FREQ` was raised from 1450 to 2000 MHz (7 × 285 MHz), so that the 7th harmonic gives higher frequencies.
+- The "Band f max" list also has 1500, 1600, 1700, 1820, 1890 (7 × 270), 1960 and 2000 MHz.
+  An asterisk next to a value still means working on harmonics.
+- **Memory:** `OSL_ENTRIES` grew from 5833 to 7666 points. The OSL, HW and S21/L-C buffer tables in SDRAM grew by about 73 KB.
+  `.user_sdram` takes 0x4B1D40, and with the 2 MB heap about 320 KB remain free.
+- **Oscillator Test:** with "7th harmonic" On the three harmonic passes test 6.5…7 × fmax instead of 4.5…5 × fmax.
+  The band limit is then 7 × fmax (at most 2000 MHz), and the result line reads "7th harmonic: max …".
+  During these passes "SI5351 max freq" = the found fmax, so `GEN_Harmonic` picks the harmonic relative to fmax, not to the test's temporary 300 MHz.
+  Without this, e.g. 1300 MHz with fmax 200 MHz used the 5th harmonic (260 MHz), and with the 5th harmonic and fmax 160 MHz the range 720–800 MHz used the 3rd.
+- **File compatibility:** old `X.osl` files with the whole table (up to 1450 MHz, 139,992 B) are now recognised by the fixed size `OSL_LEGACY_FULL`,
+  not by `sizeof(osl_data)`, which grew.
+- Frequencies in Hz fit in `uint32_t`. Where they go into `int` (`measurement.c`, `multiswr.c`), the maximum of about 2.0005·10⁹ is below 2.147·10⁹.
+- **Test:** `t52.py` (FMAX 2.5 GHz → 2000 MHz), `t51.py` (old whole-table file), `t57.py`, `t54.py` (7th harmonic: saves 200 MHz and 1400 MHz).
+
+### 2026-12-25: calibration window layout
+- The measurement quality lines (`info_line`, OSL, HW and S21 windows) start at the left edge (x = 2) and no longer contain the frequency, so they are not cut on the right.
+- The frequency of the measured point is centred above the progress bar of the step (`draw_step`, `s_infoF` cleared at the start of a step).
+- In the OSL window the resistance of the standard ("5 Ohm") is right after the step name thanks to the new flag `UI_F_SUBNEXT` in `ui.h`/`ui.c`.
+- **Test:** `t53.py` (extra screenshot in the middle of the Short scan).
+
+### 2026-12-25: replacing bad calibration points (withdrawn 2026-12-26)
+- A point with a V/I spread far above both neighbours (e.g. 1000 % / 120° at a harmonic changeover) was replaced by the mean of the neighbours.
+- **Withdrawn on 2026-12-26** at the user's request: the calibration stores all points as measured again.
+  What remains: the shared function `osl_scan_std`, Cancel during a scan and the Now/Worst lines.
+
+### 2026-12-26: Cancel during calibration, frequency on the bar
+- **Cancel/Back works during a scan** (OSL, HW and S21 windows). `progress_cb` checks a touch of the window's button (`s_cancel`) at every point and calls `OSL_Abort()`.
+  The scan loops in `oslfile.c` end at the next point (`s_abort`), and the generator is switched off.
+  - **OSL:** the table is partly overwritten, so the window loads the stored file (`OSL_Select`) and closes.
+  - **HW:** `OSL_ScanErrCorr` reloads the stored `errcorr.osl` itself. Nothing is saved.
+  - **S21:** `OSL_ScanTXCorr` returns −2, the attenuator step ends without saving, and `WorkBuffMode = 0` forces the file to be reloaded.
+  - After an abort `step_abort()` waits for the finger to lift, so the touch does not reach the menu.
+- **The frequency above the bar** is redrawn together with the Now/Worst lines (every 150 ms), not only when the percentage changes.
+  In the HW window the "Start HW calibration" label disappears during the scan, as it overlapped the frequency, and comes back afterwards.
+- **Test:** `t53.py` (Cancel during Short after 25 points, Back during HW after 48 points of 1500).
+
+### 2026-12-26: experiments with an "open input" detection (withdrawn)
+- Without anything connected, single freq and the L/C meter could show some tens of µH: the residual X of an open input (a few kΩ).
+- Tried and withdrawn the same day:
+  - a limit |1 − Γ| < 0.05 (`OSL_IsOpen`): it narrowed the measurement to |Z| < about 2 kΩ;
+  - displaying the measurement spread from 4 blocks in the middle of the range and an "out of range" condition above 0.03 %: on the hardware
+    the spread proved unreliable as a criterion.
+- The previous criterion |X| ≤ 5000 Ω is back, and both screens measure as before. What stayed: the single freq graph label "F +/- 500 kHz, step 10 kHz".
+- **Emulator pitfall** found on the way: a hook (`e.stub`) added after the function has already executed is ignored, because Unicorn caches translated code.
+  Hooks must be installed before the first `e.call`.
+
+### 2026-12-26: version and date on the main screen
+- The bottom of the main screen had two dates: the build date in the version text and an orange clock.
+  Without an RTC the clock showed a date saved in Config, e.g. "2019 03 22", and the time since start-up.
+  Now there is one date: with an RTC the current one in orange, without an RTC the build date in grey (chapter 1).
+- **Values "4" in the code:**
+  - `CFG_SetParam(CFG_PARAM_VERSION, 4)` in `config.c`. AKF-1.04 stored the four characters of the version "3.0d" there (`AAVERSION`, "Must be 4 characters").
+    Nothing reads this value. Now it is `FW_VERSION_NUM` (400).
+  - `modstr = "4"` in `panvswr2.c`. In AKF-1.04 this was the text "EU1KY AA v.3.0d" before the graph title.
+    Lately it only shifted the Smith chart title by its width. Removed together with `modstrw`; the title is at x = 10.
+    The field in the M1–M3 memory header (`tmpHeader[1]`) stays reserved (written as 0), so the file format does not change.
+  - "ANDROOT v4.0" now comes from `FW_VERSION`.
+
+### 2026-12-26: number of blocks depending on the harmonic
+- One function `GEN_Scans(f, N)` (`gen.c`): N on the 7th harmonic, N − 2 on the 5th, N − 4 on the 3rd, N − 6 on the fundamental, always at least 1.
+  For f = 0 the frequency set last is used.
+  - **"Sweep N scans":** FREQ SWEEP (`ScanRXFast`).
+  - **"OSL N scans":** the OSL calibration (Short/Load/Open, `osl_scan_std`) and HW (`OSL_ScanErrCorr`).
+  - **"Meas. N scans":** single freq (graph points ±500 kHz and the centre in the loop), Tune SWR (with its limit N ≤ 4), Multi SWR,
+    the generator with SWR measurement, `DSP_Measure2` (Oscillator Test) and the AA600 emulation over UART.
+  - The quick first look at the centre in single freq stays at 1 block, as before. Quartz, TDR, S21 and L/C keep their own block counts.
+- Reason: the higher the harmonic, the weaker the signal and the more noise, so more averaging is worth it there.
+- With N = 1 nothing changes. With a larger N, measurements on the fundamental use fewer blocks than before, and higher harmonics the same.
+  Example: a calibration with N = 7 gives 1 block on the fundamental, so no spread (the Now/Worst line shows "-"). For a spread everywhere, N ≥ 9 is needed.
+- Fixed a Config bug: "Meas. N scans" and "OSL N scans" had `nvalues = 7` with 8 values, so 15 was unreachable.
+- **Test:** `t62.py` (sweep, OSL Short, HW, single freq at 1000 MHz). `t53.py` uses the real `GEN_Scans` and N = 9.
+
+### 2026-12-26: publication on GitHub
+- The project was published as a public fork of `EU1KY/Analyzer_EU1KY_CEC_AKF`: https://github.com/androot2/Analyzer_EU1KY_CEC_AKF (branch `master`).
+  Remotes in the local repository: `origin` = fork, `upstream` = EU1KY.
+  The ANDROOT v4.0 changes are one commit on top of the original history.
+- Not published (`.gitignore`): `.backup/`, `obj/`, `bin/`, `.claude/`, `tools/emu/o/` (test screenshots), `Src/Inc/build_timestamp.h`
+  and the Polish documentation `DOKUMENTACJA.md`, which is kept locally; this English `DOCUMENTATION.md` replaces it on GitHub.
+- Screenshots of the device were added in `screens/` (chapter 1).
+
+---
+
+## 4. Known issues, pitfalls and design decisions
+
+- **Why IF = fs/4 (12 kHz).**
+  - The cos/sin references are 0/±1, so demodulation is additions only.
+  - Every block length divisible by 4 covers a whole number of periods, which removes the spectral leakage
+    seen with 4800 Hz and 512 samples.
+  - An IF far from 0 Hz and from fs/2 avoids 1/f noise and the anti-aliasing filter.
+- **Why 48 kHz and not 96 kHz.**
+  - Noise depends on the block time, not on the number of samples: the IQ filter is about 1/(block time) wide.
+  - The gain from 96 kHz is at most 0–1 dB.
+  - It would need a new IF (fast IQ works only at fs/4), a new calibration (MCF, OSL) and recomputing the FIND SIGNAL FFT.
+  - The risk of SAI overruns grows too.
+  - Decision: 48 kHz stays.
+- **`NDUMMY` counts words of the stereo buffer.** `&audioBuf[NDUMMY + channel]` therefore skips 4 frames (83 µs), not 8.
+  - This was already so in the original EU1KY code.
+  - It has no effect on V/I.
+  - A transient after retuning the generator can stay in the first block. It is most visible with N = 96,
+    and with several blocks per point such a block is usually rejected as an outlier.
+  - User decision: leave unchanged.
+- **Changing `IQ N samples`** changes the noise and the sweep time, but needs no new calibration, as the amplitude is compensated.
+  The Hann window is compensated the same way.
+- **The SDRAM is uncached** (MPU, `main.c`). CPU reads of pixels from the frame buffer are slow.
+  Full-screen animations should be composed in internal RAM and written to SDRAM once (see `cube.c`).
+- **LTDC underrun.** If the image starts jumping again:
+  1. Count `LTDC_ISR_FUIF` in `LTDC_IRQHandler`.
+  2. If that is it, throttle DMA2D (register `AMTCR`).
+  3. Do not re-enable FMC bank 1.
+- **Automatic presentation.** Code that draws for a long time without breaks shows up after 100 ms at the latest.
+  A screen composed in many steps should be wrapped in `LCD_BeginFrame()`/`LCD_EndFrame()` or `UI_Begin()`/`UI_End()`.
+- **Windows using `HAL_Delay`** must call `NET_Poll()`, otherwise the web view freezes.
+- **The span table** (`BSVALUES`, `BSSTR`, `BSSTR_HALF` in `panvswr2.c`) and the `BANDSPAN` enum (`panvswr2.h`) must have the same entries.
+  `_Static_assert` only checks the number of entries: after changing values, fix the names too.
+  `PAN_SPAN` (sweep) is in kHz, so a table change does not shift it. A value outside the table gives f/3.
+  Since 2026-12-24 `S21_SPAN`, the Multi SWR bands and the M1–M3 curve headers are in kHz too (`SpanFromKhz`).
+  Old saves with indices give the default (S21: 400 kHz, Multi SWR: no band, M1–M3: span unchanged).
+- **`OSL_SCAN_STEP` = 300 kHz.** Older calibration files (100 kHz step) or ones made with another Band FMIN/FMAX
+  have another size or header. They are not loaded, a warning appears and the calibration must be redone.
+- **Four calibrations:** HW (`errcorr.osl`), OSL (`X.osl`), S21 (`txcorr.osl`) and L/C (`X.lc`, in the L/C meter menu).
+  A change in the measurement path (HW correction, PLL timing, harmonics, synthesizer limits) can require repeating all of them.
+- **Files from the SD card are untrusted** (the user copies them over USB): check `f_size()` before an `f_read` into a fixed buffer.
+- **`_FS_LOCK 1`:** only one file can be open at a time. Every `f_open` needs an `f_close` on every path, also on an error,
+  otherwise every later `f_open` fails (settings, calibrations and screenshots stop being saved).
+- **Saving settings with auto-repeat buttons** (TUNE SWR, RF GEN) happens only on release,
+  when `TOUCH_Poll` returns 0. Do not add a separate `TOUCH_IsPressed()`: it is a second I2C read of the panel in every loop.
+- **QUARTZ stays in `panvswr2.c`**, because it is a mode of the sweep screen: it uses `ScanRX`, `DrawRX`, `DrawGrid`, `values`, `f1` and `span`.
+  Splitting it out would require exposing a dozen internal sweep variables.
+- **The configuration file is indexed by position**: never remove or reorder entries of the `CFG_PARAM_*` enum; an unused entry stays
+  (e.g. `CFG_PARAM_SYNTH_TYPE`), a new one goes at the end, or reuses a dead slot with validation (as `CFG_PARAM_HARM7` did with BT speed).
+- **Menu graphics.** After regenerating `mainimg.h` with `make_icons.py`, the FLIP and CUBE tiles must be added to it again.
+- **Clicks** through the codec and GPIO depend on the Beeper setting (`BeepOn1`).
+- **To check on the hardware:** whether the codec audio output raises the measurement noise.
+- **Verification.** Part of the changes were checked only in the emulator (chapter 5). Confirmed on the hardware:
+  - double buffering and the image jump fix;
+  - FM;
+  - the web view and Tetris over the web;
+  - the cube;
+  - the new calibration, L/C meter and Quartz windows, the PLL wait and the S11 step fix after recalibration.
+
+---
+
+## 5. How to build, flash and test
+
+### Building
+**In STM32CubeIDE.** Just Build. The project uses the `Makefile`, and the `all` target also runs
+`gen_timestamp.bat`, which updates `build_timestamp.h`.
+
+**From the command line (Git Bash).** The tools come from the CubeIDE installation:
+
+```sh
+P=/c/ST/STM32CubeIDE_2.3.0/STM32CubeIDE/plugins
+export PATH="$(ls -d $P/com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.*/tools/bin | head -1):$(ls -d $P/com.st.stm32cube.ide.mcu.externaltools.make.win32_*/tools/bin | head -1):$PATH"
+make -j8 -s bin/Release/F7Discovery.elf
+```
+
+The `bin/Release/F7Discovery.elf` target does not go through `gen_timestamp`, which does not run from PowerShell.
+The time stamp then stays from the last build in CubeIDE. In a fresh clone `Src/Inc/build_timestamp.h` does not exist yet:
+build once in CubeIDE (or run `gen_timestamp.sh`) to create it.
+
+**Pitfall.** After a source file or header is deleted, its old `obj/release/**/*.d` and `*.o` must be deleted too.
+Otherwise make stops with "No rule to make target".
+
+**A new `.c` file** must be added to the `SRC` list in the `Makefile`.
+
+### Flashing
+- `flash_release.bat`: ST-LINK Utility (`ST-LINK_CLI.exe -P bin\release\F7Discovery.hex -Rst`).
+- `flash_release_jlink.bat`: J-Link.
+- Or Run/Debug in CubeIDE.
+
+### Tests
+**Emulator** (without the board), directory `tools/emu/`, every script described in `tools/emu/README.md`.
+The script `emu.py` (Unicorn + pyelftools) runs the built ELF file:
+- taps the touch screen;
+- saves screenshots to PNG;
+- has stubs for the HAL, SD card, codec, synthesizer and Ethernet.
+
+Main tests:
+- `t46all.sh` with `t46cmp.py`: a survey of all screens and a pixel comparison before and after a change;
+- `t41.py`/`t44.py`: web view;
+- `t39.py`/`t40.py`: cube;
+- `t33.py`: frequency formats;
+- `t47.py`: generator buttons;
+- `t49.py`: sweep spans;
+- `t51.py`: OSL calibration math, calibration file header, old format and mismatch messages;
+- `t52.py`: PNG files from the card (size, closing, centring) and band limits in the configuration;
+- `t53.py`: measurement quality lines in the calibration window, Cancel during a scan;
+- `t54.py`: Oscillator Test (passes, 7th harmonic, CANCEL, Save with a restart);
+- `t55.py`: Si5351 driver waiting for the PLL lock, `GEN_Harmonic`;
+- `t56.py`: Signal Level screen and the calibration menu with 5 tiles;
+- `t57.py`: HW correction below 150 MHz, cubic OSL and FAST interpolation, smoothing on Γ, SWR minimum from measured data, frozen S11 scale;
+- `t58.py`: L/C meter (calibration message, `.lc` header, AUTO/L/C, CONFIG panel);
+- `t59.py`: QUARTZ window (results on a crystal model, EXIT during a scan);
+- `t62.py`: blocks per point depending on the harmonic (`GEN_Scans`).
+
+Installation and use:
+
+```sh
+cd tools/emu
+pip install --target pylib unicorn pyelftools capstone numpy pillow
+mkdir o
+bash b.sh                 # build, "build exit 0"
+python t1.py 0
+```
+
+The emulator checks screen layouts and touch logic. It does not check timing, RF measurements or fps.
+`HAL_GetTick` advances by 1 ms at every call, so animations and randomness (Tetris) in the emulator differ from the hardware.
+
+**On the hardware, after every larger change:**
+1. Every main menu tile opens, and EXIT returns to the menu.
+2. The HW and OSL calibration (SHORT/LOAD/OPEN) saves the file, and after a restart the file loads without a message.
+3. SINGLE FREQ on a 50 Ω load: SWR ≈ 1.0. On 25 and 100 Ω loads: SWR ≈ 2.0.
+4. FREQ SWEEP in FAST, FINE and AUTO modes, markers M1–M3 and the box, across the harmonic changeovers.
+5. Clicks: codec sound and a 20 ms beep.
+6. Config → HTTP screen On. The address appears at the bottom of the menu, and the browser view reacts to clicks.
+7. Screen rotation (FLIP) and touch in both orientations.

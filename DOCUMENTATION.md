@@ -42,7 +42,7 @@ difference and then corrected with the OSL calibration (Open/Short/Load).
 - lwIP 2.1.3 (added in this version).
 - Compiler flags: `-mcpu=cortex-m7 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Os -ffunction-sections -fdata-sections`.
   The linker uses `--gc-sections`, `nano.specs` and the script `Src/Sys/STM32F746NGHx_FLASH.ld`.
-- Git repository: https://github.com/androot2/Analyzer_EU1KY_CEC_AKF (fork of EU1KY/Analyzer_EU1KY_CEC_AKF, branch `master`).
+- Git repository: https://github.com/androot2/Antenna-Analyzer-v4.0 (fork of EU1KY/Analyzer_EU1KY_CEC_AKF, branch `master`).
 
 The version is defined in one place, `config.h`:
 - `FW_VERSION` ("4.0") is shown on the main screen as "ANDROOT v4.0" (`DrawVersion()` in `mainwnd.c`);
@@ -823,7 +823,7 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
 - **Test:** `t62.py` (sweep, OSL Short, HW, single freq at 1000 MHz). `t53.py` uses the real `GEN_Scans` and N = 9.
 
 ### 2026-12-26: publication on GitHub
-- The project was published as a public fork of `EU1KY/Analyzer_EU1KY_CEC_AKF`: https://github.com/androot2/Analyzer_EU1KY_CEC_AKF (branch `master`).
+- The project was published as a public fork of `EU1KY/Analyzer_EU1KY_CEC_AKF`: https://github.com/androot2/Antenna-Analyzer-v4.0 (branch `master`).
   Remotes in the local repository: `origin` = fork, `upstream` = EU1KY.
   The ANDROOT v4.0 changes are one commit on top of the original history.
 - Not published (`.gitignore`): `.backup/`, `obj/`, `bin/`, `.claude/`, `tools/emu/o/` (test screenshots), `Src/Inc/build_timestamp.h`

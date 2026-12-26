@@ -823,6 +823,46 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
 - Fixed a Config bug: "Meas. N scans" and "OSL N scans" had `nvalues = 7` with 8 values, so 15 was unreachable.
 - **Test:** `t62.py` (sweep, OSL Short, HW, single freq at 1000 MHz). `t53.py` uses the real `GEN_Scans` and N = 9.
 
+### 2026-12-26: Snapshots window, odd characters after the file name and look
+- **Symptom:** random characters appeared after the file name in the list.
+- **Cause:** with the date off (`NoDate == 1`) `AnalyzeDate()`/`AnalyzeTime()` write nothing, yet `SCREENSHOT_SelectFileNames()` (`screenshot.c`) still printed the uninitialised buffer `string0`.
+- **Now:** without a date the date and time columns are not drawn.
+- **Look (`Reload_Proc` in `mainwnd.c`):**
+  - the "Snapshots" title on a `UI_BAR` bar with the accent line, as in the other windows (`Reload_Title()`);
+  - "Page: N" replaced by a grey "Page N" next to NEXT, without a frame, so it does not look like a button (`Reload_Page()`).
+- **Test:** `tools/emu/t64.py` (list with and without the date, pages 1 and 2). `t3.py` skips `USBD_Proc`, which no longer exists.
+
+### 2026-12-26: a tap on the graph and SNAP stopped the continuous measurement
+- **Symptom:** in FREQ SWEEP a touch on the screen stopped the measurement, and SNAP "did nothing".
+- **Cause:**
+  - a tap in the middle of the graph (and the TYPE button) calls `DiagType()`, which set `autofast = 0` at its start, i.e. switched FAST/FINE off;
+  - `Save_Snap()` also set `autofast = 0` and never restored it, and the file name keyboard was invisible (entry below), so it looked like no reaction and a stopped measurement.
+- **Now:**
+  - changing the diagram type keeps the continuous measurement running and only redraws the graph;
+  - SNAP pauses the measurement while saving (it saves what is shown) and then restores the previous mode (FAST/FINE).
+  - Unchanged: the cursor arrows `<` `>` (they stop the measurement, so that the next scan does not move a manually placed cursor) and LOAD/STORE.
+- A touch during a scan still aborts the unfinished scan, so that a button reacts at once (the graph returns to the last complete scan).
+- **Short tap lost during FAST (SNAP only restarted the scan):**
+  - the tap aborted the scan, but the loop handled touch only after redrawing the graph, when the finger was usually lifted already;
+  - now `ScanRXFast` keeps the tap position (`tapPending`, `pt`), and the loop runs the button or graph action for that point even after the finger is lifted;
+  - `armed` was removed, i.e. ignoring a finger present at the scan start: it lost a tap that hit exactly the scan start. Instead the loop does not start a FAST/FINE scan while the finger from a graph tap (`touchLatched`) is still on the screen.
+- **View buttons do not abort the scan:** MENU, LOG (menu 1), TYPE and a tap on the graph during a scan act at once (`ViewTap()` in `ScanRXFast`), and the scan goes on; the change shows at the next refresh (`lastDraw = 0`).
+  A finger held longer acts once (`held`); if it is still down when the scan ends, the loop ignores it (`viewHeld` → `touchLatched`, and `UI_HitTap` runs only without `touchLatched`). The other buttons (EXIT, FREQ, SNAP, LOAD/STORE, M1–M3, Z-/Z+, FAST, cursor) still abort the scan.
+- The scan abort reads the touch with a single `TOUCH_Poll` (before: `TOUCH_IsPressed` followed by `TOUCH_Poll`, two controller reads, and the second could miss the finger).
+- SNAP never ends silently: with nothing to save, the footer shows "No complete scan yet" or "Already saved" for 2 s (`DrawFootMsg`). A missing folder or SD card shows a warning (`SCREENSHOT_SelectFileName`).
+- **Test:** `t63.py` (short taps, 2 touch reads: graph, MENU, SNAP; graph tap with FAST; SNAP pauses and resumes FAST).
+
+### 2026-12-26: snapshot name keyboard showed every character one key late
+- **Symptom:** when saving a snapshot (SNAP in the sweep), a typed character appeared only after the next key was pressed.
+- **Cause:** `Save_Snap()` (`panvswr2.c`) wraps the whole save in `LCD_BeginFrame`/`LCD_EndFrame`, so that the date stamp drawn only for the file is never shown.
+  The keyboard (`KeyboardWindow`) opened inside that frame, so its `LCD_EndFrame` presented nothing, and the automatic presentation from the LTDC interrupt is blocked while a frame is open.
+  The screen was refreshed only by `LCD_Present()` in `UI_HitTest` of the next key.
+  The emulator did not show it, because its screenshot takes the image without waiting for the buffer swap.
+- **Now:** new `LCD_FrameSuspend()`/`LCD_FrameResume()` (`LCD.c`). The keyboard suspends the caller's frame while it runs
+  and resumes it before `LCD_Pop()`, so the caller's hidden drawing (the date stamp) stays hidden. This covers every use of the keyboard (snapshots, WSPR).
+- **Rule:** an interactive window opened inside a frame must suspend it.
+- **Test:** `tools/emu/t63.py` (the value of `s_frameLock` at entry, in the keyboard loop and at the screen restore).
+
 ### 2026-12-26: publication on GitHub
 - The project was published as a public fork of `EU1KY/Analyzer_EU1KY_CEC_AKF`: https://github.com/androot2/Antenna-Analyzer-v4.0 (branch `master`).
   Remotes in the local repository: `origin` = fork, `upstream` = EU1KY.
@@ -863,6 +903,7 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
   2. If that is it, throttle DMA2D (register `AMTCR`).
   3. Do not re-enable FMC bank 1.
 - **Automatic presentation.** Code that draws for a long time without breaks shows up after 100 ms at the latest.
+  An interactive window opened inside a caller's frame must call `LCD_FrameSuspend()`/`LCD_FrameResume()` (as `KeyboardWindow` does), or nothing it draws is shown until the next explicit `LCD_Present()`.
   A screen composed in many steps should be wrapped in `LCD_BeginFrame()`/`LCD_EndFrame()` or `UI_Begin()`/`UI_End()`.
 - **Windows using `HAL_Delay`** must call `NET_Poll()`, otherwise the web view freezes.
 - **The span table** (`BSVALUES`, `BSSTR`, `BSSTR_HALF` in `panvswr2.c`) and the `BANDSPAN` enum (`panvswr2.h`) must have the same entries.
@@ -947,7 +988,9 @@ Main tests:
 - `t57.py`: HW correction below 150 MHz, cubic OSL and FAST interpolation, smoothing on Γ, SWR minimum from measured data, frozen S11 scale;
 - `t58.py`: L/C meter (calibration message, `.lc` header, AUTO/L/C, CONFIG panel);
 - `t59.py`: QUARTZ window (results on a crystal model, EXIT during a scan);
-- `t62.py`: blocks per point depending on the harmonic (`GEN_Scans`).
+- `t62.py`: blocks per point depending on the harmonic (`GEN_Scans`);
+- `t64.py`: Snapshots window with and without the date (no garbage), title bar, page label;
+- `t63.py`: snapshot name keyboard opened inside the caller's frame (frame suspended while it runs).
 
 Installation and use:
 

@@ -234,10 +234,13 @@ int16_t SCREENSHOT_SelectFileNames(int fileNoMin)
                 strcpy((char *)&fileNames[j % 12][0], fno.fname);
                 FileLength[j % 12] = fno.fsize;
                 FONT_Write(FONT_FRAN, TextColor, BackGrColor, 0, 32 + 16 * (j % 12), fno.fname);
-                AnalyzeDate(fno.fdate, &string0[0]);
-                FONT_Write(FONT_FRAN, TextColor, BackGrColor, 150, 32 + 16 * (j % 12), &string0[0]);
-                AnalyzeTime(fno.ftime, &string0[0]);
-                FONT_Write(FONT_FRAN, TextColor, BackGrColor, 240, 32 + 16 * (j % 12), &string0[0]);
+                if (NoDate != 1) // AnalyzeDate / AnalyzeTime write nothing then: the buffer was shown as garbage
+                {
+                    AnalyzeDate(fno.fdate, &string0[0]);
+                    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 150, 32 + 16 * (j % 12), &string0[0]);
+                    AnalyzeTime(fno.ftime, &string0[0]);
+                    FONT_Write(FONT_FRAN, TextColor, BackGrColor, 240, 32 + 16 * (j % 12), &string0[0]);
+                }
                 fileNoMax++;
             }
             j++;

@@ -295,6 +295,12 @@ static char autoScanFactor = 0;
 static uint32_t f1 = 14000000; // Scan range start frequency, in Hz
 static BANDSPAN span = BS4M;
 static LCDPoint pt;
+static int tapPending; // the tap that aborted a scan (pt): handled even if the finger is already up
+static int viewHeld;   // a scan ended with the finger of a view tap still down: the loop ignores it
+void Switch_Menu(void);
+void Store(void);
+void DiagType(void);
+
 static float complex values[WWIDTH + 1];
 static int drawEnd = WWIDTH; // last valid column (less only during the first scan)
 static int scanning;         // a scan is drawn point by point: the automatic cursor waits
@@ -743,13 +749,18 @@ static void CursorHold(int dir)
     }
 }
 
-static void DrawSavedText(void)
+static void DrawFootMsg(const char *txt, uint32_t color)
 {
-    static const char *txt = "Snapshot saved";
-    UI_Box(150, FB_Y, 180, FB_H, UI_BAR, UI_GOOD, 1);
-    UI_TextC(FONT_FRAN, 150, FB_Y, 180, FB_H, txt, UI_GOOD);
+    UI_Box(130, FB_Y, 220, FB_H, UI_BAR, color, 1);
+    UI_TextC(FONT_FRAN, 130, FB_Y, 220, FB_H, txt, color);
+    LCD_Present();
     Sleep(2000);
     DrawFootText();
+}
+
+static void DrawSavedText(void)
+{
+    DrawFootMsg("Snapshot saved", UI_GOOD);
 }
 
 //==============================================================================
@@ -926,6 +937,22 @@ static void InterpSeg4(int t0, int t1, int t2, int t3)
         values[k] = OSL_ZFromG(OSL_CubicInterpolation(G0, G1, G2, G3, (float)(k - t1) / (float)(t2 - t1)), 50.f);
 }
 
+// Taps that only change the view (MENU, LOG, TYPE, the graph) during a scan: done at once, the scan goes on
+static int ViewTap(void)
+{
+    const int b = UI_FindButton(tb_PANVSWR, PV_NBTN, pt);
+    if (b == 1)
+        Switch_Menu();
+    else if (b == 2 && Switch == 0)
+        Store(); // LOG scale
+    else if (b == 3 || (b < 0 && pt.y >= 60 && pt.y < 190 && pt.x > 60 && pt.x < 400))
+        DiagType();
+    else
+        return 0;
+    UI_Click();
+    return 1;
+}
+
 static int ScanRXFast(int step)
 {
     const uint32_t fstart = FStart();
@@ -935,9 +962,9 @@ static int ScanRXFast(int step)
     const int first = !isMeasured; // nothing to show behind the new curve
     int meas[WWIDTH + 2];
     int m = 0;
-    int armed = !TOUCH_IsPressed(); // a finger that started the scan must not abort it
     uint32_t lastPoll = HAL_GetTick();
     uint32_t lastDraw = HAL_GetTick();
+    int held = 0; // finger of a view tap still down
 
     if (!first)
         memcpy(scanBuf, values, sizeof values); // restored if the scan is interrupted
@@ -996,10 +1023,18 @@ static int ScanRXFast(int step)
         {
             lastPoll = now;
             BeepService();
-            if (!TOUCH_IsPressed())
-                armed = 1;
-            else if (armed)
+            if (!TOUCH_Poll(&pt))
+                held = 0;
+            else if (held)
+                ; // the finger of a view tap: once per tap
+            else if (ViewTap())
+            {
+                held = 1;
+                lastDraw = 0; // shown with the next column
+            }
+            else // other taps: the loop never starts a scan with a finger still down (touchLatched)
             { // interrupted: back to the previous complete scan
+                tapPending = 1; // a short tap is over before the next loop poll: keep it (pt)
                 if (first)
                     isMeasured = 0;
                 else
@@ -1018,6 +1053,7 @@ static int ScanRXFast(int step)
     drawEnd = WWIDTH;
     scanning = 0; // the next frame places the automatic cursor
     cometHead = -1;
+    viewHeld = held;
 
     isMeasured = 1;
     return 1;
@@ -1898,11 +1934,9 @@ void Store(void) // Button 2: LOG scale (menu 1) or LOAD / STORE (menu 2)
     redrawRequired = 1;
 }
 
-void DiagType(void) // Button 3 (central)
+void DiagType(void) // Button 3 (central), or a tap on the graph
 {
-    autofast = 0;
-
-    // toggle Diagram Type
+    // toggle Diagram Type; FAST / FINE go on (they stopped here, so a tap on the graph stopped the measurement)
     if (grType == GRAPH_VSWR)
         grType = GRAPH_VSWR_Z;
     else if (grType == GRAPH_VSWR_Z)
@@ -1923,15 +1957,20 @@ void DiagType(void) // Button 3 (central)
 
 void Save_Snap(void) // Button 4
 {
-    autofast = 0;
     if (!isMeasured || isSaved)
+    { // never silent: the reason is shown
+        DrawFootMsg(isSaved ? "Already saved" : "No complete scan yet", UI_WARN);
         return;
+    }
+    const uint32_t mode = autofast; // FAST / FINE paused while saving (the saved data is what is shown), then resumed
+    autofast = 0;
     LCD_BeginFrame(); // the date stamp is only for the file, never shown
     save_snapshot_files();
     DrawFootText(); // the buttons come back on every path (saved, error, no name)
     LCD_EndFrame();
     if (isSaved)
         DrawSavedText();
+    autofast = mode;
 }
 
 static void Frequency(void);
@@ -2076,7 +2115,25 @@ void PANVSWR2_Proc(void)
     {
         Sleep(0); // for autosleep to work
         BeepService();
-        if (UI_HitTap(tb_PANVSWR, pv_act, PV_NBTN) >= 0)
+        const int pend = tapPending;
+        tapPending = 0;
+        if (viewHeld)
+        { // finger of a view tap done during the scan: not a new tap
+            viewHeld = 0;
+            touchLatched = 1;
+        }
+        if (pend)
+        { // tap that aborted the last scan
+            const int b = UI_FindButton(tb_PANVSWR, PV_NBTN, pt);
+            if (b >= 0)
+            {
+                if (pv_act[b])
+                    pv_act[b]();
+                TOUCH_WaitRelease();
+                touchLatched = 1;
+            }
+        }
+        else if (!touchLatched && UI_HitTap(tb_PANVSWR, pv_act, PV_NBTN) >= 0)
             Sleep(10);
         if (rqExitSWR)
             break; // EXIT: no further sweep (FAST/FINE would start one more)
@@ -2086,7 +2143,7 @@ void PANVSWR2_Proc(void)
             if (!TOUCH_IsPressed())
                 touchLatched = 0;
         }
-        else if (TOUCH_Poll(&pt))
+        else if (pend || TOUCH_Poll(&pt))
         {
             Beeper = 1;
             if (pt.y < 60)
@@ -2130,7 +2187,7 @@ void PANVSWR2_Proc(void)
             if (ScanRXFast(full ? 1 : ScanStep()))
                 redrawRequired = 1;
         }
-        else if (autofast)
+        else if (autofast && !touchLatched) // a finger left on the graph would abort the scan at once
         {
             if (ScanRXFast(autofast == 2 ? 1 : ScanStep())) // FINE: every column
             {

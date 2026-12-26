@@ -27,7 +27,7 @@ def run(e,which):
         e.fno=9; e.stub('f_opendir',od); e.stub('f_readdir',rd); e.stub('USBD_Proc',lambda q:'real')
         e.call('Reload_Proc',(),I+S('reload')+[('tap',425,200)]+I+S('delete')+[('tap',150,175)]+I+S('list'),tmo=100)
         e.stub('f_opendir',5); e.call('Reload_Proc',(),I+S('nodir'),tmo=60)
-        e.call('USBD_Proc',(),I+S('usb'),tmo=100)
+        if 'USBD_Proc' in e.sym: e.call('USBD_Proc',(),I+S('usb'),tmo=100)
         e.u.mem_write(0x2004F800,b'Screenshot not saved\0'); e.u.mem_write(0x2004F900,b'Cannot create /aa/snapshot/0001.bmp\n(error 3). Check the SD card.\0')
         e.call('WARNING',(0x2004F800,0x2004F900),I+S('warn'),tmo=60)
         e.call('WARNING_HOME',(0x2004F800,0x2004F900),I+S('warn home'),tmo=60)

@@ -264,10 +264,25 @@ static const UI_Button_t tb_reload[RELOAD_NBTN] = {
 };
 static void (*const reload_act[RELOAD_NBTN])(void) = {Prev, Next, Delete, ShowP, Exit, NextPage};
 
+// Title bar of the Snapshots list (the list starts at y = 31) and the page number next to NEXT
+static void Reload_Title(void)
+{
+    LCD_FillRect(LCD_MakePoint(0, 0), LCD_MakePoint(479, 27), UI_BAR);
+    LCD_FillRect(LCD_MakePoint(0, 28), LCD_MakePoint(479, 29), UI_ACC);
+    UI_Text(FONT_FRANBIG, 8, 0, "Snapshots", UI_TXT);
+}
+
+static void Reload_Page(int page)
+{
+    char str[16];
+    snprintf(str, sizeof str, "Page %d", page);
+    LCD_FillRect(LCD_MakePoint(242, 234), LCD_MakePoint(372, 234 + FieldH), BackGrColor);
+    UI_TextC(FONT_FRANBIG, 242, 234, 130, FieldH + 1, str, UI_SUB); // info, not a button: no frame
+}
+
 void Reload_Proc(void)
 { // WK ***************************************************************************************
     LCDPoint pt;
-    char str[16];
     uint32_t idx;
 
     SetColours();
@@ -277,15 +292,14 @@ void Reload_Proc(void)
     Line = 0;
     LCD_FillAll(BackGrColor);
     UI_DrawButtons(tb_reload, RELOAD_NBTN);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 4, 0, "Snapshots"); // WK
+    Reload_Title();
     newLoad = 0;
     EndFlag = 0;
 
     if (SCREENSHOT_SelectFileNames(0) < 11)
         EndFlag = 1;
     LCD_Rectangle(LCD_MakePoint(0, 31), LCD_MakePoint(280, 16 + 32), CurvColor);
-    sprintf(str, "Page: %d", Page);
-    FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 250, 235, str);
+    Reload_Page(Page);
     do
     {
         Pmax = SCREENSHOT_SelectFileNames(12 * (Page - 1));
@@ -318,15 +332,14 @@ void Reload_Proc(void)
             LCD_FillAll(BackGrColor);
 
             UI_DrawButtons(tb_reload, RELOAD_NBTN);
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 4, 0, "Snapshots"); // WK
+            Reload_Title();
             Pmax = SCREENSHOT_SelectFileNames(12 * (Page - 1));
             if (11 > Pmax)
                 EndFlag = 1;
             if (Line >= Pmax)
                 Line = Pmax ? Pmax - 1 : 0; // the last file was deleted
             LCD_Rectangle(LCD_MakePoint(0, (Line % 12) * 16 + 31), LCD_MakePoint(280, (Line % 12) * 16 + 16 + 32), CurvColor);
-            sprintf(str, "Page: %d", Page);
-            FONT_Write(FONT_FRANBIG, TextColor, BackGrColor, 250, 235, str);
+            Reload_Page(Page);
         }
 
         //Check Touch FileName

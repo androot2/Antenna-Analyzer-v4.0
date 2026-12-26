@@ -93,6 +93,8 @@ uint32_t KeyboardWindow(char *buffer, uint32_t max_len, const char *header_text)
     char labels[NCHARS][2];
     uint32_t changed = 0;
 
+    // e.g. Save_Snap calls us inside a frame: without this every key showed one step late
+    const uint32_t frame = LCD_FrameSuspend();
     LCD_Push(); //Store current LCD bitmap
 
     maxlen = (max_len > sizeof txtbuf - 1) ? sizeof txtbuf - 1 : max_len;
@@ -157,6 +159,7 @@ uint32_t KeyboardWindow(char *buffer, uint32_t max_len, const char *header_text)
 
     while (TOUCH_IsPressed())
         Sleep(0);
+    LCD_FrameResume(frame); // before the restore: the caller's hidden drawing stays hidden
     LCD_Pop(); //Restore last saved LCD bitmap
     return changed;
 }

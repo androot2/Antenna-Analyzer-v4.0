@@ -131,6 +131,8 @@ extern "C"
 
     ///End of the frame started with LCD_BeginFrame(): presents it
     void LCD_EndFrame(void);
+    uint32_t LCD_FrameSuspend(void);   // modal window inside a caller's frame: show it anyway
+    void LCD_FrameResume(uint32_t n);  // the caller's frame again
 
     ///Direct frame buffer access (physical coordinates, ARGB8888, pitch 480)
     ///for low level code. Every LCD_BeginRaw() needs one LCD_EndRaw() with the

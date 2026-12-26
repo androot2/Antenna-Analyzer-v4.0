@@ -364,6 +364,20 @@ void LCD_EndFrame(void)
         LCD_Present();
 }
 
+// A modal window (keyboard) opened while the caller holds a frame (e.g. Save_Snap hides the
+// date stamp drawn for the file) must still be shown: suspend the caller's frame, resume it after
+uint32_t LCD_FrameSuspend(void)
+{
+    const uint32_t n = s_frameLock;
+    s_frameLock = 0;
+    return n;
+}
+
+void LCD_FrameResume(uint32_t n)
+{
+    s_frameLock = n;
+}
+
 uint32_t LCD_GetDrawBuffer(void)
 {
     return s_back;

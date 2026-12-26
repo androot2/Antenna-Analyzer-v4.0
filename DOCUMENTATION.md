@@ -828,7 +828,7 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
   The ANDROOT v4.0 changes are one commit on top of the original history.
 - Not published (`.gitignore`): `.backup/`, `obj/`, `bin/`, `.claude/`, `tools/emu/o/` (test screenshots), `Src/Inc/build_timestamp.h`
   and the Polish documentation `DOKUMENTACJA.md`, which is kept locally; this English `DOCUMENTATION.md` replaces it on GitHub.
-- Screenshots of the device were added in `screens/` (chapter 1).
+- Screenshots of the device were added in `screens/` (chapter 1). The README describes the features in short sections interleaved with them, with `logo1.png` as a banner.
 
 ---
 

@@ -1,36 +1,87 @@
+<p align="center"><img src="screens/logo1.png" alt="ANDROOT v4.0 - IQ" width="720"></p>
+
 # ANDROOT v4.0 - rewritten fork of the EU1KY antenna analyzer firmware
 
 This repository is a fork of [EU1KY/Analyzer_EU1KY_CEC_AKF](https://github.com/EU1KY/Analyzer_EU1KY_CEC_AKF)
 (firmware AKF-1.04 by EU1KY, DH1AKF and KD8CEC) for the STM32F746G-Discovery board. Most of the code
 was reworked; the original README follows below.
 
-Main changes against AKF-1.04:
+<p align="center"><img src="screens/main_screen.png" alt="Main menu" width="480"></p>
 
-- IQ measurement at fs/4 instead of the FFT path, faster, more reliable and accurate; Si5351 PLL lock wait before every measurement.
-- New user interface: dark menus and windows in one style, double-buffered LCD, no flicker. Everything avaiable from web browser.
-- Fast response, no waitings to screen refresh.
-- Frequency sweep: live point-by-point drawing, markers, cubic interpolation, smoothing on the reflection coefficient.
-- Calibration (HW, OSL, S21, L/C): files with a header (settings check at start), quality lines.
-- 7th harmonic of the Si5351 (Config "7th harmonic"), band up to 2000 MHz; Oscillator Test with result lines.
-- New windows: Signal Level, Quartz, L/C meter (AUTO / L / C), DSP audio FFT, Tetris, 3D cube.
+## Accurate and fast measurement
+
+IQ measurement at fs/4 instead of the FFT path: faster, more reliable and more accurate. Before every measurement the
+firmware waits until the Si5351 PLL is locked. Above the Si5351 limit the 3rd, 5th and (Config "7th harmonic") 7th harmonic
+is used, so the band goes up to 2000 MHz; the Oscillator Test finds the limits of your Si5351 and shows the result of every pass.
+
+## Responsive interface
+
+New user interface: dark menus and windows in one style, double-buffered LCD, no flicker. Fast response, no waiting for the
+screen to refresh.
+
+<p align="center"><img src="screens/config1.png" alt="Settings" width="480"></p>
+
+## Frequency sweep
+
+Live point-by-point drawing, markers M1–M3 with a value box, cubic interpolation and smoothing on the reflection coefficient,
+SWR, R/X, S11 and Smith chart views.
+
+<p align="center"><img src="screens/freq_sweep.png" alt="Frequency sweep" width="480"></p>
+
+## Multi SWR and Tune SWR
+
+SWR of several antennas at up to five stored frequencies, and a smooth tuning bar with a colour scale and an SWR tone.
+
+<p align="center">
+<img src="screens/multi_svr.png" alt="Multi SWR" width="400">
+<img src="screens/tune_svr.png" alt="Tune SWR" width="400">
+</p>
+
+## L/C meter and quartz crystals
+
+The L/C meter detects a coil or a capacitor by itself (AUTO / L / C) and keeps its probe calibration in a side panel.
+The Quartz window measures Fs, Fp, Rs, Q, Ls, Cs and C0 of a crystal.
+
+<p align="center"><img src="screens/lc_meter.png" alt="L/C meter" width="480"></p>
+
+## Calibration
+
+HW, OSL, S21 and L/C calibration. The files have a header, so at start-up the analyzer checks that they match the current
+settings and says which calibration to repeat. During a calibration you see the frequency and the measurement quality
+(spread of V/I and phase, codec input level) for the current point and the worst one.
+
+<p align="center"><img src="screens/calibration.png" alt="OSL calibration" width="480"></p>
+
+## Everything in a web browser
+
+With Ethernet connected, the whole user interface is available from a web browser: the live screen, touch with the mouse
+and keys for Tetris.
+
+<p align="center"><img src="screens/webaccess.png" alt="Screen view in a web browser" width="560"></p>
+
+## Audio and digital modes
+
+Audio FFT with a waterfall from the built-in microphones, SSTV Robot36 receive, a Morse (CW) decoder, WSPR / FT8 / JT65.
+
+<p align="center">
+<img src="screens/audio.png" alt="DSP: audio FFT and waterfall" width="400">
+<img src="screens/sstv.png" alt="SSTV receive" width="400">
+</p>
+<p align="center"><img src="screens/morse.png" alt="Morse decoder" width="400"></p>
+
+## Just for fun
+
+Tetris (also playable from the browser) and a textured 3D cube with music. Also new: the Signal Level window,
+which shows the codec input level over the whole band.
+
+<p align="center"><img src="screens/tetris.png" alt="Tetris" width="400"></p>
+
+## Under the hood
+
 - A lot of bugs fixed.
 - PC screen emulator with tests (`tools/emu`): the real firmware renders its screens to PNG without the board.
-
-Full description, change history, design decisions and test procedure:
-[DOCUMENTATION.md](DOCUMENTATION.md).
-
-Screenshots (directory [`screens/`](screens)):
-
-| | | |
-|---|---|---|
-| ![Main menu](screens/main_screen.png) | ![Frequency sweep](screens/freq_sweep.png) | ![Multi SWR](screens/multi_svr.png) |
-| Main menu | Frequency sweep | Multi SWR |
-| ![Tune SWR](screens/tune_svr.png) | ![L/C meter](screens/lc_meter.png) | ![OSL calibration](screens/calibration.png) |
-| Tune SWR | L/C meter | OSL calibration |
-| ![Settings](screens/config1.png) | ![Audio FFT](screens/audio.png) | ![SSTV](screens/sstv.png) |
-| Settings | DSP: audio FFT and waterfall | SSTV receive |
-| ![Morse](screens/morse.png) | ![Tetris](screens/tetris.png) | ![Web view](screens/webaccess.png) |
-| Morse decoder | Tetris | Screen view in a web browser |
+- Full description, change history, design decisions and test procedure: [DOCUMENTATION.md](DOCUMENTATION.md).
+- All screenshots: directory [`screens/`](screens).
 
 Build: STM32CubeIDE 2.3.0 (GNU Tools for STM32 14.3) or `make` with that toolchain in PATH.
 License: GPL v3 (see [LICENSE](LICENSE)), as the original project.

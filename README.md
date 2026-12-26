@@ -6,12 +6,14 @@ was reworked; the original README follows below.
 
 Main changes against AKF-1.04:
 
-- New user interface: dark menus and windows in one style, double-buffered LCD, no flicker.
-- IQ measurement at fs/4 instead of the FFT path; Si5351 PLL lock wait before every measurement.
+- IQ measurement at fs/4 instead of the FFT path, faster, more reliable and accurate; Si5351 PLL lock wait before every measurement.
+- New user interface: dark menus and windows in one style, double-buffered LCD, no flicker. Everything avaiable from web browser.
+- Fast response, no waitings to screen refresh.
 - Frequency sweep: live point-by-point drawing, markers, cubic interpolation, smoothing on the reflection coefficient.
-- Calibration (HW, OSL, S21, L/C): files with a header (settings check at start), quality lines, Cancel during scans.
+- Calibration (HW, OSL, S21, L/C): files with a header (settings check at start), quality lines.
 - 7th harmonic of the Si5351 (Config "7th harmonic"), band up to 2000 MHz; Oscillator Test with result lines.
-- New windows: Signal Level, Quartz, L/C meter (AUTO / L / C), DSP audio FFT, Tetris, 3D cube, Ethernet screen view in a browser.
+- New windows: Signal Level, Quartz, L/C meter (AUTO / L / C), DSP audio FFT, Tetris, 3D cube.
+- A lot of bugs fixed.
 - PC screen emulator with tests (`tools/emu`): the real firmware renders its screens to PNG without the board.
 
 Full description, change history, design decisions and test procedure:

@@ -107,7 +107,7 @@ e.var('nazwa'), e.sym['f'], e.r32(addr)   # odczyt zmiennych i pamięci
 | `t59.py` | QUARTZ: model kwarcu 10 MHz (Lm 10 mH, Rm 10 Ω, C0 4 pF, uchwyt 3 pF); CAL → Cfix, MEASURE → Fs, Fp (skan dokładny), Rs, C0, Ls; GRAPH; EXIT przerywa skan |
 | `t62.py` | `GEN_Scans`: bloki na punkt wg harmonicznej Si5351 (N na 7., N-2 na 5., N-4 na 3., N-6 na podstawowej, min. 1) w sweepie, kalibracji OSL (Short) i HW oraz single freq |
 | `t63.py` | SNAP w sweepie: klawiatura nazwy pliku zawiesza ramkę `Save_Snap` (`s_frameLock` 0 w pętli klawiatury, 1 przy `LCD_Pop`); wcześniej każda litera pokazywała się o klawisz później; dotyk wykresu przy FAST nie wyłącza pomiaru, SNAP wstrzymuje FAST i go wznawia; krótkie stuknięcia (2 odczyty) w trakcie FAST działają; MENU i dotyk wykresu nie przerywają skanu |
-| `t64.py` | Okno Snapshots: bez daty (`NoDate`) kolumny daty i godziny nie są rysowane (wcześniej niezainicjowany bufor = dziwne znaki); pasek tytułu, „Page N” |
+| `t64.py` | Okno Snapshots: bez daty (`NoDate`) kolumny daty i godziny nie są rysowane (wcześniej niezainicjowany bufor = dziwne znaki); pasek tytułu, „Page N”; ekran główny bez RTC i z `NoDate` pokazuje datę kompilacji |
 | `chk.js`, `page.js` | sprawdzenie składni JS strony www (Nashorn `jjs`) |
 
 ## Kafelki menu (`../icon/`)

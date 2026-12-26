@@ -1,3 +1,4 @@
+# Main screen without RTC and with NoDate (no date in the config): the build date is shown.
 # Snapshots window: file list with and without date (NoDate), page label, title
 from emu import *
 e = Emu(); e.init(0); e.shots = []
@@ -21,7 +22,15 @@ for nd in (0, 1):
     e.u.mem_write(e.sym['NoDate'], bytes([nd]))
     # stack garbage where the date text goes
     e.call('Reload_Proc', (), [('idle', 40), ('shot', 'NoDate=%d' % nd), ('tap', 160, 250), ('idle', 30), ('shot', 'NoDate=%d NEXT' % nd), ('tap', 40, 250), ('idle', 20)], tmo=120, quiet=True)
+bd = []
+def fw2(q):
+    if q.r(3) == 220: bd.append(1)  # the date position (x 220, y 257)
+    return 'real'
+e.u.mem_write(e.sym['NoDate'], bytes([1])); e.u.mem_write(e.sym['RTCpresent'], bytes(4))
+e.stub('FONT_Write', fw2)
+e.call('MainWnd', (), [('idle', 300), ('shot', 'main, no RTC, NoDate')], tmo=120, quiet=True)
 e.sheet('o/t64.png', 2)
-ok = [dates[0] > 0, dates[1] == 0]
+ok = [dates[0] > 0, dates[1] == 0, len(bd) > 0]
+print('build date on the main screen (no RTC, NoDate):', len(bd))
 print('date/time texts with date: %d, NoDate: %d (nothing: the buffer was garbage)' % (dates[0], dates[1]))
 print('RESULT', 'OK' if all(ok) else 'FAIL', '%d/%d' % (sum(ok), len(ok)))

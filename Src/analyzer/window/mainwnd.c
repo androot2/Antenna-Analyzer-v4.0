@@ -448,10 +448,9 @@ static void DateTime(void)
     short AMPM1;
     char text1[20];
 
-    if (NoDate == 1)
-        return;
     if (!RTCpresent)
-    { // no clock: the build date and time in grey instead (one date on the screen only)
+    { // no clock: the build date and time in grey instead (one date on the screen only), also with NoDate
+      // (no RTC and no date in the config): the build date does not depend on it
         char ts[24];
         snprintf(ts, sizeof ts, "%s", DatumDDMMYYYY ? BUILD_TIMESTAMP_D : BUILD_TIMESTAMP_US);
         char *ut = strstr(ts, " UT");
@@ -460,6 +459,8 @@ static void DateTime(void)
         FONT_Write(FONT_FRAN, LCD_GRAY, LCD_RGB(64, 64, 64), 220, 257, ts);
         return;
     }
+    if (NoDate == 1)
+        return;
     getTime(&time, &second1, &AMPM1, 0);
     getDate(&date);
     mon = date % 10000;

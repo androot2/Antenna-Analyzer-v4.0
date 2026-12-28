@@ -89,6 +89,10 @@ static int trackbeep;
 static char tmpBuff[50];
 
 static uint32_t activeLayerS21;
+// Cursor buttons "<" ">" (touch areas 9 and 10 of trackMenus)
+static const UI_Button_t s21Cur[2] = {
+    {.x = 0, .y = 96, .w = 20, .h = 60, .label = "<", .flags = UI_F_CENTER | UI_F_SMALL},
+    {.x = 456, .y = 96, .w = 24, .h = 60, .label = ">", .flags = UI_F_CENTER | UI_F_SMALL}};
 static int cursorVisibleS21;
 //static int firstRun;
 static int FirstRunS21;
@@ -129,7 +133,7 @@ void TRACK_Beep(int duration)
 
 static void DrawAutoText(void)
 {
-    UI_AreaButton(trackMenus[8], "AUTO", autofast ? UI_PRIMARY : UI_NORMAL);
+    UI_AreaButton(trackMenus[8], "AUTO", autofast ? UI_SELECTED : UI_NORMAL);
 }
 
 //imgbtn_home
@@ -325,10 +329,7 @@ static void Track_DrawGrid(int justGraphDraw) //
         }
 
         //FONT_Write(FONT_FRAN, LCD_BLACK, LCD_PURPLE, 50, 0, modstr);
-        static const UI_Button_t cur[2] = {
-            {.x = 0, .y = 96, .w = 20, .h = 60, .label = "<", .flags = UI_F_CENTER | UI_F_SMALL},
-            {.x = 456, .y = 96, .w = 24, .h = 60, .label = ">", .flags = UI_F_CENTER | UI_F_SMALL}};
-        UI_DrawButtons(cur, 2);
+        UI_DrawButtons(s21Cur, 2);
 
         FONT_Write(FONT_FRAN, CurvColor, BackGrColor, 230, 0, "|S21|Gain");
         FONT_Write(FONT_FRAN, TextColor, BackGrColor, 280, 0, buf); //LCD_BLUE
@@ -669,6 +670,11 @@ void TrackTouchExecute(LCDPoint pt)
 {
 
     touchIndex = (pt.y >= S21_BOTTOM_MENU_TOP) ? UI_AreaTouch(pt, trackMenus, trackMenu_Length) : GetTouchIndex(pt, trackMenus, trackMenu_Length);
+    if ((touchIndex == 9 || touchIndex == 10) && cursorChangeCount == 0) // first step only: holding scrolls at full speed
+    {
+        const UI_Button_t *c = &s21Cur[touchIndex - 9];
+        UI_PressLook(c->x, c->y, c->w, c->h);
+    }
     if (touchIndex < 9)
     { // Beep
         TRACK_Beep(1);

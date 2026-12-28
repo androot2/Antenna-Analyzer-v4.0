@@ -25,6 +25,13 @@
 #define UI_ACC_TXT LCD_RGB(24, 18, 4)
 #define UI_WARN LCD_RGB(235, 80, 64)
 #define UI_GOOD LCD_RGB(80, 200, 110)
+// Buttons (UI_DrawButton): blue of the logo, a vertical gradient face, orange when active
+#define UI_BTN_EDGE LCD_RGB(36, 128, 214)
+#define UI_BTN_GLOW LCD_RGB(20, 58, 98)   // inner line of the border
+#define UI_BTN_ICO LCD_RGB(84, 196, 255)
+#define UI_BTN_TOP LCD_RGB(50, 84, 124)   // face gradient, top... (strong: the panel has narrow viewing angles)
+#define UI_BTN_BOT LCD_RGB(6, 12, 22)     // ...bottom
+#define UI_SEL_GLOW LCD_RGB(96, 62, 8)
 
 // ---- Geometry ----------------------------------------------------------------
 #define UI_W 480
@@ -117,6 +124,8 @@ void UI_DrawButton(const UI_Button_t *b, int pressed);
 void UI_DrawButtons(const UI_Button_t *b, int n);
 /// The button click (codec and GPIO beeper), if the beeper is on
 void UI_Click(void);
+void UI_PressLook(int x, int y, int w, int h); // pressed look for 80 ms, no click
+void UI_Flash(const UI_Button_t *b); // pressed look, click, released look (a tap handled outside UI_HitTap)
 /// One click per touch: duration 1 also re-arms it (window/trackspectr.c)
 void TRACK_Beep(int duration);
 

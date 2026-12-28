@@ -241,8 +241,8 @@ static void (*const GEN_act[GEN_NBTN])(void) = {
 
 static void ShowModButtons(void)
 {
-    GEN_btn[3].style = mod_AM ? UI_PRIMARY : UI_NORMAL;
-    GEN_btn[4].style = mod_FM ? UI_PRIMARY : UI_NORMAL;
+    GEN_btn[3].style = mod_AM ? UI_SELECTED : UI_NORMAL;
+    GEN_btn[4].style = mod_FM ? UI_SELECTED : UI_NORMAL;
     UI_DrawButtons(&GEN_btn[3], 2);
 }
 

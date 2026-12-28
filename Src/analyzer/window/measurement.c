@@ -805,8 +805,8 @@ static void (*const TuneAct[TUNE_NBTN])(void) = {
 static void DrawTuneButtons(void)
 {
     TuneBtn[8].label = muted ? "TONE" : "MUTE";
-    TuneBtn[9].style = SWRLimit == 2 ? UI_PRIMARY : UI_NORMAL;
-    TuneBtn[10].style = SWRLimit == 3 ? UI_PRIMARY : UI_NORMAL;
+    TuneBtn[9].style = SWRLimit == 2 ? UI_SELECTED : UI_NORMAL;
+    TuneBtn[10].style = SWRLimit == 3 ? UI_SELECTED : UI_NORMAL;
     UI_DrawButtons(&TuneBtn[6], 5);
 }
 

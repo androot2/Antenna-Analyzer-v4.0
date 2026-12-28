@@ -991,15 +991,23 @@ static void InterpSeg4(int t0, int t1, int t2, int t3)
 static int ViewTap(void)
 {
     const int b = UI_FindButton(tb_PANVSWR, PV_NBTN, pt);
-    if (b == 1)
-        Switch_Menu();
-    else if (b == 2 && Switch == 0)
-        Store(); // LOG scale
-    else if (b == 3 || (b < 0 && pt.y >= 60 && pt.y < 190 && pt.x > 60 && pt.x < 400))
+    if (b == 1 || (b == 2 && Switch == 0) || b == 3)
+    { // MENU, LOG scale, TYPE: pressed look and click as in UI_HitTap
+        UI_Flash(&tb_PANVSWR[b]);
+        if (b == 1)
+            Switch_Menu();
+        else if (b == 2)
+            Store();
+        else
+            DiagType();
+    }
+    else if (b < 0 && pt.y >= 60 && pt.y < 190 && pt.x > 60 && pt.x < 400)
+    {
         DiagType();
+        UI_Click();
+    }
     else
         return 0;
-    UI_Click();
     return 1;
 }
 
@@ -2162,6 +2170,7 @@ void PANVSWR2_Proc(void)
             const int b = UI_FindButton(tb_PANVSWR, PV_NBTN, pt);
             if (b >= 0)
             {
+                UI_Flash(&tb_PANVSWR[b]); // as UI_HitTap; this tap came through the scan instead
                 if (pv_act[b])
                     pv_act[b]();
                 TOUCH_WaitRelease();
@@ -2181,8 +2190,8 @@ void PANVSWR2_Proc(void)
         else if (pend || TOUCH_Poll(&pt))
         {
             Beeper = 1;
-            if (pt.y < 60)
-                Frequency(); // Special Functions (invisible)
+            if ((pt.y < 60) && (pt.x < RC_X - 10))
+                Frequency(); // Special Functions (invisible); not next to M1 (a near miss is ignored)
             else if ((pt.y < 190) && (pt.x > 60) && (pt.x < 400))
             {
                 DiagType(); // next diagram type

@@ -612,7 +612,7 @@ static void TDR_DrawButtons(void)
         {.x = 444, .y = Y0 + 32, .w = 34, .h = 42, .label = ">", .flags = UI_F_CENTER}};
 
     for (int i = 0; i < 4; i++)
-        TDR_btn[5 + i].style = TDR_Length == lens[i] ? UI_PRIMARY : UI_NORMAL;
+        TDR_btn[5 + i].style = TDR_Length == lens[i] ? UI_SELECTED : UI_NORMAL;
     UI_DrawButtons(TDR_btn, TDR_NBTN);
     UI_DrawButtons(cur, 2);
 }

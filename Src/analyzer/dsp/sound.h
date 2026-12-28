@@ -27,6 +27,8 @@ void SND_Start(uint32_t rate);
 /// Play a short sound. Mixed with the end of the previous one, no clicks.
 /// Silent while the codec is used by another window (microphone etc.).
 void SND_Play(int snd);
+// Digital microphones at 16 kHz into buf (n half-words, circular DMA) with the sounds kept on; 0 = codec error
+int SND_MicStart(uint16_t *buf, uint32_t n);
 
 /// Continuous tone (Tune SWR), 100 .. 2000 Hz; a new frequency continues
 /// with the same phase.

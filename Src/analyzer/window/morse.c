@@ -38,6 +38,7 @@
 #include "ff.h"
 #include "morse.h"
 #include "net.h"
+#include "sound.h"
 
 extern SAI_HandleTypeDef haudio_in_sai;
 
@@ -760,12 +761,11 @@ void MORSE_Proc(void)
     s_note[0] = 0;
     clear_text();
     decoder_init();
-    b[B_AUTO].style = s_auto ? UI_PRIMARY : UI_NORMAL;
+    b[B_AUTO].style = s_auto ? UI_SELECTED : UI_NORMAL;
     draw_screen(b);
 
     memset(s_dma, 0, sizeof(s_dma));
-    if (BSP_AUDIO_IN_Init(INPUT_DEVICE_DIGITAL_MICROPHONE_2, 100, I2S_AUDIOFREQ_16K) != AUDIO_OK ||
-        BSP_AUDIO_IN_Record(s_dma, DMA_HW) != AUDIO_OK)
+    if (!SND_MicStart(s_dma, DMA_HW))
     {
         WARNING_HOME("Audio codec error", "The microphone could not be started.");
         DSP_Init();
@@ -848,7 +848,7 @@ void MORSE_Proc(void)
                 else if (i == B_AUTO)
                 {
                     s_auto = !s_auto;
-                    b[B_AUTO].style = s_auto ? UI_PRIMARY : UI_NORMAL;
+                    b[B_AUTO].style = s_auto ? UI_SELECTED : UI_NORMAL;
                     UI_DrawButton(&b[B_AUTO], 0);
                     LCD_Present();
                 }

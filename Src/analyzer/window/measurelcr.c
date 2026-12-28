@@ -323,7 +323,7 @@ static void lcMenuDraw(void)
     for (int i = 0; i < 4; i++)
         UI_AreaButton(lcMenus[i], txt[i], (i == MENU_CONFIG && s_cfgOpen) ? UI_SELECTED : UI_NORMAL);
     for (int i = 0; i < 6; i++)
-        UI_AreaButton(lcMenus[MENU_FREQ1 + i], ftxt[i], (int)CFG_GetParam(CFG_PARAM_LC_INDEX) == i ? UI_PRIMARY : UI_NORMAL);
+        UI_AreaButton(lcMenus[MENU_FREQ1 + i], ftxt[i], (int)CFG_GetParam(CFG_PARAM_LC_INDEX) == i ? UI_SELECTED : UI_NORMAL);
 }
 
 extern void DSP_MeasureLC(uint32_t freqHz, int applyErrCorr, int applyOSL, int nMeasurements);

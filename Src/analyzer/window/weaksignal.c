@@ -495,7 +495,7 @@ void wsMenuDraw(void)
             if (*nowPR == PR_JT9)
                 label = "JT9";
         }
-        UI_AreaButton(wsMenus[i], label, on ? UI_PRIMARY : UI_NORMAL);
+        UI_AreaButton(wsMenus[i], label, on ? UI_SELECTED : UI_NORMAL);
     }
 }
 

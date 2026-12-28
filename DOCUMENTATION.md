@@ -1,4 +1,4 @@
-# EU1KY Antenna Analyzer: version ANDROOT v4.01
+# EU1KY Antenna Analyzer: version ANDROOT v4.02
 
 Firmware documentation for the EU1KY antenna analyzer on the STM32F746G-Discovery board.
 It describes the current version and the differences from the starting point, firmware AKF-1.04
@@ -45,7 +45,7 @@ difference and then corrected with the OSL calibration (Open/Short/Load).
 - Git repository: https://github.com/androot2/Antenna-Analyzer-v4.0 (fork of EU1KY/Analyzer_EU1KY_CEC_AKF, branch `master`).
 
 The version is defined in one place, `config.h`:
-- `FW_VERSION` ("4.01") is shown on the main screen as "ANDROOT v4.01" (`DrawVersion()` in `mainwnd.c`);
+- `FW_VERSION` ("4.02") is shown on the main screen as "ANDROOT v4.02" (`DrawVersion()` in `mainwnd.c`);
 - `FW_VERSION_NUM` (401, version × 100) is written to the configuration file as `CFG_PARAM_VERSION`.
 
 Dates on the bottom bar:
@@ -261,7 +261,10 @@ Button icons (history 2026-12-26):
 - Labels of centred buttons are in the small `FONT_FRAN`, so all screens look the same. Only title bar buttons (`UI_BarButton` sets `UI_F_BIG`, e.g. BACK, SAVE, GROUPS) and single keys (digits, letters, < > + −) keep the big `FONT_FRANBIG`.
 - If the icon and the label do not fit, only the label is drawn.
 - `UI_BarButton` with an icon has a narrower margin, so the bar title keeps its room.
-- The icons are `UI_Ico*` functions (drawn with lines in the label colour). The `UI_PressRect` press effect also swaps the icon colour.
+- Button look (logo colours, `UI_BTN_*` in `ui.h`): a blue border with a 6 px radius, a darker "glow" line inside it and a navy top-to-bottom gradient face (`btn_face` in `ui.c`). The label is white, the icon cyan. `UI_SELECTED` has an orange border, label and icon, `UI_DANGER` a red border, and `UI_PRIMARY` a solid orange fill of the same shape.
+- The icons are `UI_Ico*` functions, drawn with lines in the colour `UI_DrawButton` gives them.
+- **`UI_PressRect` press:** recognises the gradient by the pixel colour in the middle of the top face row. Then it turns the gradient upside down (row j gets the colour of row n−1−j: dark at the top, light at the bottom, like a pushed key), keeping the border, label and icon. A second call restores the image bit for bit (test t66 checks this). Other areas (solid `UI_ACC`/`UI_TILE`) still get the colour swap.
+- **Pitfall:** `UI_PressRect` must get the exact button rectangle, because it computes the gradient row colours from its height. The screen is 32-bit (ARGB8888), so the gradient has no banding.
 - A new icon is one function plus one line in the `IconFor` table.
 
 ### 2.6 Main menu (`window/mainwnd.c`, `guicontrol.h`)
@@ -945,6 +948,49 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
   The build time stamp now also carries the git revision (`HGREV` in `build_timestamp.h`, made by `gen_timestamp.sh`).
 - Screenshots of the device were added in `screens/` (chapter 1). The README describes the features in short sections interleaved with them, with `logo1.png` as a banner.
 
+### 2026-12-26: EXIT sound in the sweep
+- A button tapped during a scan (e.g. EXIT with AUTO/FINE) aborts the scan, and the `PANVSWR2_Proc` loop then runs its action
+  (the `tapPending` path), bypassing `UI_HitTap`. So there was no click. That path now calls `UI_Click()` too.
+
+### 2026-12-28: version 4.02 (buttons in the logo colours, press feedback, sound in the microphone windows)
+- `FW_VERSION` "4.02", `FW_VERSION_NUM` 402. Release **v4.02** with `ANDROOT_v4.02.hex` and `ANDROOT_v4.02.bin`.
+- Contains the 2026-12-28 entries (below) and the EXIT sound in the sweep (2026-12-26).
+
+### 2026-12-28: buttons in the logo colours
+- Before: a flat grey tile (`UI_TILE`) with a grey border, all orange when pressed.
+- Now: a blue border from the logo, a glow line, a navy gradient and a cyan icon. The active button has an orange border, as in the user's mockup. Details in section 2.5.
+- Why 32-bit, not 16: the screen already runs in ARGB8888, and RGB565 would band in the dark gradients.
+- Only `UI_DrawButton` and `UI_PressRect` change, so every screen gets the new look. The main menu tiles have their own graphics and stay as they were.
+- **Toggles** (mode on) now use `UI_SELECTED`, an orange border, instead of `UI_PRIMARY`. This covers AVG/PEAK (audio FFT), AM/FM (generator), the L/C ranges, SWR 2/3 (Tune SWR), AUTO (Morse, S21), the TDR lengths, and WSPR/FT8/FT4/JT65 and CONTINUOUS. `UI_PRIMARY` (solid orange) stays for actions: SAVE, OK, CAL, SCAN, APPLY, DELETE, STOP TX, SHOW.
+- **Test:** `t66.py` (gallery, press and restore).
+
+### 2026-12-28: a tap next to M1 opened the frequency setting
+- Before: every sweep tap with `y < 60` that missed a button called the hidden `Frequency()`. The zone covered the whole screen width, so a tap just beside M1 (the button is 25 px wide) or in the M1/M2 gap opened the frequency setting.
+- Now: the zone ends 10 px before the right column (`pt.x < RC_X - 10`), and a missed tap in the right column does nothing.
+- **Test:** `t67.py` (without the fix: 1/4, with it: 4/4).
+
+### 2026-12-28: sweep button press in FAST/FINE
+- A press turns the button gradient upside down (section 2.5). During FAST/FINE scans it was not shown, because taps there do not go through `UI_HitTap`. There are two such paths:
+  - `ViewTap()` for MENU, LOG and TYPE (done at once, the scan goes on);
+  - `tapPending` for the other buttons (the tap aborts the scan and the `PANVSWR2_Proc` loop runs the action).
+- Both only clicked. Now they call `UI_Flash` (the former static `flash()` of `ui.c`, now public): pressed look, click, 60 ms, released look.
+- A tap on the graph itself (next type) still only clicks.
+- **Test:** `t67.py`, 3 new checks (FAST when stopped, LOG and EXIT during the scan).
+
+### 2026-12-28: press and sound in DSP, S21 and SSTV
+- **Press:**
+  - `UI_HitTest` keeps the pressed look for at least 80 ms. With a short tap in DSP it was visible for one frame at most.
+  - `UI_PressLook(x, y, w, h)` (new in `ui.c`): pressed look for 80 ms, no click. `UI_AreaTouch` uses it (60 ms before), and so do the S21 cursor buttons ‹ › (`s21Cur`, first step only, so holding scrolls at full speed).
+  - SSTV: `hit_button` calls `UI_Flash` (press and click) instead of `TRACK_Beep` alone.
+- **Sound in the microphone windows** (DSP, Morse, SSTV):
+  - Before: `BSP_AUDIO_IN_Init` set the codec to record only, so `SND_Play` played nothing.
+  - Now: `SND_MicStart` in `sound.c` uses `BSP_AUDIO_IN_OUT_Init(MIC2, HEADPHONE)`, then `BSP_AUDIO_IN_Record` and `SND_Start(16 kHz)`, as in ST's "audio loopback" example.
+  - In the BSP (`SAIx_In_Init`) block A as master TX always sends on slots 0/2 (codec timeslot 0 → DAC1), while the microphones stay on slots 1/3 of block B.
+  - Confirmed on the device: the sound works in DSP. The diagnostics used to find the cause (`SND_DebugText`, codec register readout) were removed.
+- **Pitfall (DSP showed nothing after entering):** block A as master TX must send something before block B delivers the microphone data. Without that the spectrum appeared only after the first button click. `SND_MicStart` therefore sends 64 samples of silence at the start (`dma_start(0, 64, 0)`).
+- **Stronger button gradient:** `UI_BTN_TOP` (50, 84, 124) → `UI_BTN_BOT` (6, 12, 22), before (28, 46, 68) → (10, 18, 30). The panel has narrow viewing angles, and a weak gradient, including its inversion on a press, was barely visible on it.
+- **Warning windows** (`WARNING`, `WARNING_HOME` in `main.c`): `warn_wait_tap` calls `UI_Flash` on the OK/EXIT button instead of `UI_Click` alone. Example: S21 without a calibration shows only the warning with EXIT.
+
 ---
 
 ## 4. Known issues, pitfalls and design decisions
@@ -1061,7 +1107,8 @@ Main tests:
 - `t58.py`: L/C meter (calibration message, `.lc` header, AUTO/L/C, CONFIG panel);
 - `t59.py`: QUARTZ window (results on a crystal model, EXIT during a scan);
 - `t62.py`: blocks per point depending on the harmonic (`GEN_Scans`);
-- `t66.py`: gallery of the button icons (no checks, screenshots `o/t66.png`, `o/t66z.png` only);
+- `t67.py`: sweep, the hidden `Frequency()` zone does not catch taps next to M1 or in the M1/M2 gap; pressed look of the footer buttons also during a scan (7 checks);
+- `t66.py`: gallery of the button icons and presses; checks that a second `UI_PressRect` restores the image (`restored True`); screenshots `o/t66.png`, `o/t66z.png`;
 - `t65.py`: sweep look (bar, grid, cursor with a diamond, right column, icons), argument `day` for day colours;
 - `t64.py`: Snapshots window with and without the date (no garbage), title bar, page label; build date next to the version, orange clock only with an RTC or set on the device;
 - `t63.py`: snapshot name keyboard opened inside the caller's frame (frame suspended while it runs).

@@ -1266,7 +1266,9 @@ static void SAIx_In_Init(uint32_t SaiOutMode, uint32_t SlotActive, uint32_t Audi
   haudio_out_sai.SlotInit.FirstBitOffset = 0;
   haudio_out_sai.SlotInit.SlotSize = SAI_SLOTSIZE_DATASIZE;
   haudio_out_sai.SlotInit.SlotNumber = 4;
-  haudio_out_sai.SlotInit.SlotActive = SlotActive;
+  /* EU1KY: as master TX block A sends the sounds on slots 0/2 (codec timeslot 0 -> DAC1), also when
+     block B receives the digital microphones on slots 1/3 */
+  haudio_out_sai.SlotInit.SlotActive = (SaiOutMode == SAI_MODEMASTER_TX) ? CODEC_AUDIOFRAME_SLOT_02 : SlotActive;
 
   HAL_SAI_Init(&haudio_out_sai);
 

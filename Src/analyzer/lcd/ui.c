@@ -56,6 +56,51 @@ static void rrect(int x, int y, int w, int h, LCDColor c, const uint8_t *r)
     fill(x, y + k, x + w - 1, y + h - 1 - k, c);
 }
 
+//==============================================================================
+//            Button face: rounded border, inner glow line, gradient
+//==============================================================================
+// Corner insets of concentric circles with radius 6 (border), 5 (glow line), 4 (face)
+static const uint8_t r6[4] = {4, 2, 1, 1}, r5[4] = {3, 1, 1, 0}, r4[4] = {2, 1, 0, 0};
+
+static LCDColor mix(LCDColor a, LCDColor b, int t, int n)
+{
+    if (n <= 0)
+        return a;
+    LCDColor c = 0xFF000000ul;
+    for (int s = 0; s < 24; s += 8)
+    {
+        const int ca = (a >> s) & 0xFF, cb = (b >> s) & 0xFF;
+        c |= (LCDColor)(ca + (cb - ca) * t / n) << s;
+    }
+    return c;
+}
+
+// Row j of a face n rows high, pressed: the gradient upside down. UI_PressRect recognises the face by these exact colours
+static LCDColor grad(int j, int n, int pressed)
+{
+    return mix(UI_BTN_TOP, UI_BTN_BOT, pressed ? n - 1 - j : j, n - 1);
+}
+
+// Rounded rectangle with a solid colour (pressed < 0) or the face gradient
+static void grect(int x, int y, int w, int h, const uint8_t *r, LCDColor c, int pressed)
+{
+    if (w <= 0 || h <= 0)
+        return;
+    for (int j = 0; j < h; j++)
+    {
+        const int e = j < h - 1 - j ? j : h - 1 - j;
+        const int in = e < 4 ? r[e] : 0;
+        fill(x + in, y + j, x + w - 1 - in, y + j, pressed < 0 ? c : grad(j, h, pressed));
+    }
+}
+
+static void btn_face(int x, int y, int w, int h, LCDColor edge, LCDColor glow, int pressed)
+{
+    grect(x, y, w, h, r6, edge, -1);
+    grect(x + 1, y + 1, w - 2, h - 2, r5, glow, -1);
+    grect(x + 2, y + 2, w - 4, h - 4, r4, 0, pressed);
+}
+
 void UI_Box(int x, int y, int w, int h, LCDColor face, LCDColor edge, int ew)
 {
     if (edge == face || ew <= 0)
@@ -100,6 +145,7 @@ void UI_Frame(int x, int y, int w, int h, LCDColor c)
 
 void UI_PressRect(int x, int y, int w, int h)
 {
+    const int y0 = y; // top of the button, before clipping
     int x2 = x + w - 1, y2 = y + h - 1;
     if (x < 0)
         x = 0;
@@ -121,6 +167,29 @@ void UI_PressRect(int x, int y, int w, int h)
         y2 = UI_H - 1 - t;
     }
     uint32_t *fb = LCD_BeginRaw();
+    { // gradient face (btn_face, rows y0+2 .. y0+h-3): swap every row with its pressed colour
+        const int fy = y0 + 2, fn = h - 4, mid = (x + x2) / 2;
+        const int py = LCD_Get_Orientation() ? UI_H - 1 - fy : fy, px = mid; // x, x2: already physical
+        const uint32_t c0 = fb[py * UI_W + px];
+        if (fn > 0 && (c0 == grad(0, fn, 0) || c0 == grad(0, fn, 1)))
+        {
+            for (int j = y; j <= y2; j++)
+            {
+                const int fj = (LCD_Get_Orientation() ? UI_H - 1 - j : j) - fy;
+                if (fj < 0 || fj >= fn)
+                    continue;
+                const uint32_t a = grad(fj, fn, 0), b = grad(fj, fn, 1);
+                uint32_t *p = fb + j * UI_W + x;
+                for (int i = x; i <= x2; i++, p++)
+                    if (*p == a)
+                        *p = b;
+                    else if (*p == b)
+                        *p = a;
+            }
+            LCD_EndRaw(x, y, x2, y2);
+            return;
+        }
+    }
     for (int j = y; j <= y2; j++)
     {
         uint32_t *p = fb + j * UI_W + x;
@@ -447,26 +516,24 @@ void UI_DrawButton(const UI_Button_t *b, int pressed)
     if (b->flags & (UI_F_HIDDEN | UI_F_OFF))
         return;
 
-    LCDColor face = UI_TILE, edge = UI_EDGE, tc = UI_TXT, sc = UI_SUB;
-    int ew = 1;
-    if (pressed || b->style == UI_PRIMARY)
+    LCDColor tc = UI_TXT, ic = UI_BTN_ICO, sc = (b->flags & UI_F_SUBWARN) ? UI_WARN : UI_SUB;
+    if (b->style == UI_PRIMARY)
     {
-        face = edge = UI_ACC;
-        tc = sc = UI_ACC_TXT;
+        tc = ic = sc = UI_ACC_TXT;
+        grect(b->x, b->y, b->w, b->h, r6, UI_ACC, -1); // solid: UI_PressRect swaps UI_ACC <-> UI_TILE
     }
     else
-    {
+    { // gradient look; the pressed face keeps the border, text and icon colours
+        LCDColor e = UI_BTN_EDGE, g = UI_BTN_GLOW;
         if (b->style == UI_SELECTED)
         {
-            edge = UI_ACC;
-            ew = 2;
+            e = tc = ic = UI_ACC;
+            g = UI_SEL_GLOW;
         }
         else if (b->style == UI_DANGER)
-            edge = UI_WARN;
-        if (b->flags & UI_F_SUBWARN)
-            sc = UI_WARN;
+            e = UI_WARN;
+        btn_face(b->x, b->y, b->w, b->h, e, g, pressed != 0);
     }
-    UI_Box(b->x, b->y, b->w, b->h, face, edge, ew);
 
     FONTS f = (b->flags & UI_F_SMALL) ? FONT_FRAN : FONT_FRANBIG;
     if ((b->flags & UI_F_CENTER) && !(b->flags & UI_F_BIG) && !b->sub && b->label && b->label[0] && b->label[1])
@@ -502,7 +569,7 @@ void UI_DrawButton(const UI_Button_t *b, int pressed)
         else if (center && icon && UI_ICON + 5 + FONT_GetStrPixelWidth(f, b->label) <= b->w - 8)
         { // icon left of the label, if both fit
             const int x = UI_IconLabelX(b, f);
-            icon(x - UI_ICON - 5, b->y + (b->h - UI_ICON) / 2, tc);
+            icon(x - UI_ICON - 5, b->y + (b->h - UI_ICON) / 2, ic);
             UI_Text(f, x, b->y + (b->h - fh) / 2, b->label, tc);
         }
         else if (center)
@@ -511,7 +578,7 @@ void UI_DrawButton(const UI_Button_t *b, int pressed)
             UI_Text(f, b->x + 12, b->y + (b->h - fh) / 2, b->label, tc);
     }
     if (b->flags & UI_F_CHEVRON)
-        chevron(b->x + b->w - 22, b->y + (b->h - 10) / 2, (pressed || b->style == UI_PRIMARY) ? UI_ACC_TXT : UI_SUB);
+        chevron(b->x + b->w - 22, b->y + (b->h - 10) / 2, b->style == UI_PRIMARY ? UI_ACC_TXT : UI_SUB);
 }
 
 int UI_IconLabelX(const UI_Button_t *b, FONTS f)
@@ -563,7 +630,7 @@ int UI_FindButton(const UI_Button_t *b, int n, LCDPoint pt)
 }
 
 // Short press feedback: the pressed look of the button and the click
-static void flash(const UI_Button_t *p)
+void UI_Flash(const UI_Button_t *p)
 {
     UI_PressRect(p->x, p->y, p->w, p->h);
     LCD_Present();
@@ -584,7 +651,7 @@ int UI_HitHeld(const UI_Button_t *b, int n, LCDPoint pt)
     if (p != last || HAL_GetTick() - lastHit > 800)
     { // a new tap, not the same button held
         last = p;
-        flash(p);
+        UI_Flash(p);
     }
     lastHit = HAL_GetTick();
     return i;
@@ -598,7 +665,7 @@ int UI_HitTap(const UI_Button_t *b, void (*const *act)(void), int n)
     const int i = UI_FindButton(b, n, pt);
     if (i < 0)
         return -1;
-    flash(&b[i]); // restored before the action, which may open another screen
+    UI_Flash(&b[i]); // restored before the action, which may open another screen
     if (act && act[i])
         act[i]();
     Sleep(100);
@@ -660,10 +727,14 @@ int UI_HitTest(const UI_Button_t *b, int n)
     }
 
     rep_release();
-    UI_Click();
     UI_DrawButton(p, 1);
     LCD_Present();
+    const uint32_t t0 = HAL_GetTick();
+    UI_Click();
     TOUCH_WaitRelease();
+    const uint32_t held = HAL_GetTick() - t0;
+    if (held < 80)
+        Sleep(80 - held); // a short tap: the pressed look stays visible (as UI_Flash)
     UI_DrawButton(p, 0);
     LCD_Present();
     return i;
@@ -727,13 +798,18 @@ int UI_AreaTouch(LCDPoint pt, const int areas[][4], int n)
     if (i >= 0)
     {
         UI_Button_t b = area(areas[i]);
-        UI_PressRect(b.x, b.y, b.w, b.h);
-        LCD_Present();
-        Sleep(60);
-        UI_PressRect(b.x, b.y, b.w, b.h);
-        LCD_Present();
+        UI_PressLook(b.x, b.y, b.w, b.h);
     }
     return i;
+}
+
+void UI_PressLook(int x, int y, int w, int h)
+{
+    UI_PressRect(x, y, w, h);
+    LCD_Present();
+    Sleep(80); // as UI_Flash: 60 ms + the 20 ms click
+    UI_PressRect(x, y, w, h);
+    LCD_Present();
 }
 
 // Semi-transparent rectangle: every pixel moves towards c by alpha / 256

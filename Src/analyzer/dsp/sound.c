@@ -185,6 +185,17 @@ void SND_Play(int snd)
     dma_start(nb, n, 0);
 }
 
+// Microphone windows (DSP, Morse, SSTV): codec in and out at once, as DSP_Init does for the line input
+int SND_MicStart(uint16_t *buf, uint32_t n)
+{
+    if (BSP_AUDIO_IN_OUT_Init(INPUT_DEVICE_DIGITAL_MICROPHONE_2, OUTPUT_DEVICE_HEADPHONE, 100, I2S_AUDIOFREQ_16K) != AUDIO_OK ||
+        BSP_AUDIO_IN_Record(buf, n) != AUDIO_OK)
+        return 0;
+    SND_Start(I2S_AUDIOFREQ_16K);
+    dma_start(0, 64, 0); // 4 ms of silence: block A (master TX) must send something before block B delivers the microphones
+    return 1;
+}
+
 //==============================================================================
 //                                 Tone
 //==============================================================================

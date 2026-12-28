@@ -417,8 +417,8 @@ static int warn_text(int x, int y, LCDColor fg, const char *text)
     return y;
 }
 
-// Waits for a tap (press and release) inside the given rectangle
-static void warn_wait_tap(int x1, int y1, int x2, int y2)
+// Waits for a tap (press and release) inside the given rectangle around button b
+static void warn_wait_tap(const UI_Button_t *b, int x1, int y1, int x2, int y2)
 {
     LCDPoint p;
     while (TOUCH_IsPressed())
@@ -427,7 +427,7 @@ static void warn_wait_tap(int x1, int y1, int x2, int y2)
     {
         if (TOUCH_Poll(&p) && p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2)
         {
-            UI_Click(); // like every other button
+            UI_Flash(b); // pressed look and click, like every other button
             break;
         }
         Sleep(20);
@@ -449,7 +449,7 @@ void WARNING(const char *title, const char *text)
     UI_DrawButton(&ok, 0);
     LCD_Present();
 
-    warn_wait_tap(ok.x - 10, ok.y - 10, ok.x + ok.w + 10, ok.y + ok.h + 10);
+    warn_wait_tap(&ok, ok.x - 10, ok.y - 10, ok.x + ok.w + 10, ok.y + ok.h + 10);
 
     if (saved)
         LCD_Pop();
@@ -468,7 +468,7 @@ void WARNING_HOME(const char *title, const char *text)
     UI_DrawButton(&back, 0);
     LCD_Present();
 
-    warn_wait_tap(back.x, back.y - 10, back.x + back.w, 271);
+    warn_wait_tap(&back, back.x, back.y - 10, back.x + back.w, 271);
 }
 
 #ifdef USE_FULL_ASSERT

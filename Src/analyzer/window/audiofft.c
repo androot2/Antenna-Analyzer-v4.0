@@ -29,6 +29,7 @@
 #include "crash.h"
 #include "audiofft.h"
 #include "net.h"
+#include "sound.h"
 
 extern SAI_HandleTypeDef haudio_in_sai;
 
@@ -447,8 +448,8 @@ static void set_buttons(UI_Button_t *b)
     b[B_SRC] = (UI_Button_t){.x = 64, .y = 2, .w = 70, .h = 34, .label = s_src_txt[s_src], .flags = f};
     b[B_SPAN] = (UI_Button_t){.x = 138, .y = 2, .w = 62, .h = 34, .label = s_span_txt[s_span], .flags = f};
     b[B_RANGE] = (UI_Button_t){.x = 204, .y = 2, .w = 62, .h = 34, .label = s_range_txt[s_range], .flags = f};
-    b[B_AVG] = (UI_Button_t){.x = 270, .y = 2, .w = 56, .h = 34, .label = "AVG", .style = s_avg_on ? UI_PRIMARY : UI_NORMAL, .flags = f};
-    b[B_PEAK] = (UI_Button_t){.x = 330, .y = 2, .w = 54, .h = 34, .label = "PEAK", .style = s_peak_on ? UI_PRIMARY : UI_NORMAL, .flags = f};
+    b[B_AVG] = (UI_Button_t){.x = 270, .y = 2, .w = 56, .h = 34, .label = "AVG", .style = s_avg_on ? UI_SELECTED : UI_NORMAL, .flags = f};
+    b[B_PEAK] = (UI_Button_t){.x = 330, .y = 2, .w = 54, .h = 34, .label = "PEAK", .style = s_peak_on ? UI_SELECTED : UI_NORMAL, .flags = f};
 }
 
 static void draw_screen(UI_Button_t *b)
@@ -467,8 +468,7 @@ static void draw_screen(UI_Button_t *b)
 static int start_audio(void)
 {
     memset(s_dma, 0, sizeof(s_dma));
-    return BSP_AUDIO_IN_Init(INPUT_DEVICE_DIGITAL_MICROPHONE_2, 100, I2S_AUDIOFREQ_16K) == AUDIO_OK &&
-           BSP_AUDIO_IN_Record(s_dma, DMA_HW) == AUDIO_OK;
+    return SND_MicStart(s_dma, DMA_HW);
 }
 
 void AUDIOFFT_Proc(void)

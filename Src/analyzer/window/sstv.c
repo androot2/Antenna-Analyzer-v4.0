@@ -38,6 +38,7 @@
 #include "ff.h"
 #include "sstv.h"
 #include "net.h"
+#include "sound.h"
 
 extern SAI_HandleTypeDef haudio_in_sai;
 extern uint32_t BackGrColor;
@@ -770,7 +771,11 @@ static void save_bmp(void)
 //==============================================================================
 static int hit_button(LCDPoint pt, int y)
 {
-    return pt.x >= PX && pt.x < PX + PW && pt.y >= y && pt.y < y + BTN_H;
+    if (!(pt.x >= PX && pt.x < PX + PW && pt.y >= y && pt.y < y + BTN_H))
+        return 0;
+    const UI_Button_t b = {.x = PX, .y = y, .w = PW, .h = BTN_H, .flags = UI_F_CENTER}; // as draw_button
+    UI_Flash(&b); // pressed look and click
+    return 1;
 }
 
 void SSTV_Proc(void)
@@ -792,8 +797,7 @@ void SSTV_Proc(void)
     set_note("Hold the analyzer close to the speaker");
 
     memset(s_dma, 0, sizeof(s_dma));
-    if (BSP_AUDIO_IN_Init(INPUT_DEVICE_DIGITAL_MICROPHONE_2, 100, I2S_AUDIOFREQ_16K) != AUDIO_OK ||
-        BSP_AUDIO_IN_Record(s_dma, DMA_HW) != AUDIO_OK)
+    if (!SND_MicStart(s_dma, DMA_HW))
     {
         WARNING_HOME("Audio codec error", "The microphone could not be started.");
         DSP_Init();
@@ -848,12 +852,10 @@ void SSTV_Proc(void)
             {
                 if (hit_button(pt, BTN_EXIT_Y))
                 {
-                    TRACK_Beep(1);
                     break;
                 }
                 else if (hit_button(pt, BTN_CLEAR_Y))
                 {
-                    TRACK_Beep(1);
                     if (s_state == ST_RX)
                         s_state = ST_IDLE;
                     detectors_reset();
@@ -863,7 +865,6 @@ void SSTV_Proc(void)
                 }
                 else if (hit_button(pt, BTN_SAVE_Y))
                 {
-                    TRACK_Beep(1);
                     save_bmp();
                 }
             }

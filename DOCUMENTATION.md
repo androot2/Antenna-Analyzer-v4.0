@@ -70,6 +70,9 @@ Dates on the bottom bar:
 | `tetris.png` | TETRIS |
 | `webaccess.png` | screen view in a web browser over Ethernet |
 | `logo1.png` | IQ logo |
+| `manual/*.png` | pictures for the user manual, drawn by `tools/emu/manual.py` |
+
+**User manual:** `MANUAL.md` (English): every button, parameter and calibration, and how to read the results.
 
 ---
 
@@ -952,6 +955,12 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
 - A button tapped during a scan (e.g. EXIT with AUTO/FINE) aborts the scan, and the `PANVSWR2_Proc` loop then runs its action
   (the `tapPending` path), bypassing `UI_HitTap`. So there was no click. That path now calls `UI_Click()` too.
 
+### 2026-12-28: user manual
+- Before: only this technical documentation; nothing explained the buttons, the settings or the results to a user.
+- Added `MANUAL.md` (English), linked from `README.md`: controls, meaning of SWR, S11, Q, MCL and other values, every Config parameter, every calibration, every screen, troubleshooting. The firmware did not change.
+- Pictures: `tools/emu/manual.py` runs the built ELF with models of an antenna, cable, filter and crystal and writes `screens/manual/*.png`. After a change of the look of the screens, run it again. The SSTV and web view pictures are from the device.
+- When a button, parameter or default value changes, update `MANUAL.md` too.
+
 ### 2026-12-28: version 4.02 (buttons in the logo colours, press feedback, sound in the microphone windows)
 - `FW_VERSION` "4.02", `FW_VERSION_NUM` 402. Release **v4.02** with `ANDROOT_v4.02.hex` and `ANDROOT_v4.02.bin`.
 - Contains the 2026-12-28 entries (below) and the EXIT sound in the sweep (2026-12-26).
@@ -1092,6 +1101,7 @@ The script `emu.py` (Unicorn + pyelftools) runs the built ELF file:
 
 Main tests:
 - `t46all.sh` with `t46cmp.py`: a survey of all screens and a pixel comparison before and after a change;
+- `manual.py`: pictures for `MANUAL.md` (about 80 s for all);
 - `t41.py`/`t44.py`: web view;
 - `t39.py`/`t40.py`: cube;
 - `t33.py`: frequency formats;

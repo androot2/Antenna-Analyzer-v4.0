@@ -9,6 +9,8 @@ Claude and I pushed this project almost to its hardware limits. If you find a bu
 
 <p align="center"><img src="screens/main_screen.png" alt="Main menu" width="480"></p>
 
+**How to use it: [User manual](MANUAL.md)**
+
 ## Accurate and fast measurement
 
 IQ measurement at fs/4 instead of the FFT path: faster, more reliable and more accurate. Before every measurement the
@@ -90,6 +92,7 @@ which shows the codec input level over the whole band.
 
 - A lot of bugs fixed.
 - PC screen emulator with tests (`tools/emu`): the real firmware renders its screens to PNG without the board.
+- User manual with every button, setting and calibration explained: [MANUAL.md](MANUAL.md).
 - Full description, change history, design decisions and test procedure: [DOCUMENTATION.md](DOCUMENTATION.md).
 - All screenshots: directory [`screens/`](screens).
 

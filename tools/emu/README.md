@@ -111,6 +111,7 @@ e.var('nazwa'), e.sym['f'], e.r32(addr)   # odczyt zmiennych i pamięci
 | `t67.py` | Sweep: ukryta strefa `Frequency()` (góra wykresu) nie łapie tapów obok M1, w szczelinie M1/M2 ani nad prawą kolumną; tap w górę wykresu nadal ją otwiera. Wciśnięty wygląd (odwrócony gradient) w chwili kliknięcia: FAST po zatrzymaniu, LOG i EXIT w trakcie skanu. `RESULT OK 7/7` |
 | `t65.py` | Wygląd sweepu: górny pasek, siatka, kursor z rombem, prawa kolumna M1–M3 ‹ Z− › Z+, ikonki dolnych przycisków; wszystkie typy, LOG², menu 2; `python t65.py day` dla trybu dziennego (tylko zrzuty `o/t65.png`, `o/t65d.png`) |
 | `t64.py` | Okno Snapshots: bez daty (`NoDate`) kolumny daty i godziny nie są rysowane (wcześniej niezainicjowany bufor = dziwne znaki); pasek tytułu, „Page N”; ekran główny: data kompilacji obok wersji, pomarańczowy zegar tylko z RTC albo po ustawieniu na urządzeniu (`s_clockSet`) |
+| `manual.py` | Obrazki do `MANUAL.md` → `screens/manual/*.png`: modele anteny, kabla, filtra; część bierze z testów (`TESTS` w skrypcie). Bez argumentów wszystko (6 procesów, ok. 80 s), albo wybrane grupy: `python manual.py sweep tdr t59` |
 | `chk.js`, `page.js` | sprawdzenie składni JS strony www (Nashorn `jjs`) |
 
 ## Kafelki menu (`../icon/`)

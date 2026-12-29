@@ -1,4 +1,4 @@
-# EU1KY Antenna Analyzer: version ANDROOT v4.02
+# EU1KY Antenna Analyzer: version ANDROOT v4.03
 
 Firmware documentation for the EU1KY antenna analyzer on the STM32F746G-Discovery board.
 It describes the current version and the differences from the starting point, firmware AKF-1.04
@@ -45,12 +45,12 @@ difference and then corrected with the OSL calibration (Open/Short/Load).
 - Git repository: https://github.com/androot2/Antenna-Analyzer-v4.0 (fork of EU1KY/Analyzer_EU1KY_CEC_AKF, branch `master`).
 
 The version is defined in one place, `config.h`:
-- `FW_VERSION` ("4.02") is shown on the main screen as "ANDROOT v4.02" (`DrawVersion()` in `mainwnd.c`);
-- `FW_VERSION_NUM` (401, version × 100) is written to the configuration file as `CFG_PARAM_VERSION`.
+- `FW_VERSION` ("4.03") is shown on the main screen as "ANDROOT v4.03" (`DrawVersion()` in `mainwnd.c`);
+- `FW_VERSION_NUM` (403, version × 100) is written to the configuration file as `CFG_PARAM_VERSION`.
 
 Dates on the bottom bar:
 - next to the version, always the build date and time from `Src/Inc/build_timestamp.h` in grey (`DrawVersion()`);
-- further right, the current date and time in orange (`DateTime()`): from the RTC or, without an RTC, after setting them in Date/Time on the device, until the reset.
+- further right, the current date and time in orange (`DateTime()`): from the RTC or, without an RTC, after setting them in Clock on the device, until the reset.
 
 **Screenshots** are in the `screens/` directory (taken on the device or in the web screen view):
 
@@ -63,7 +63,7 @@ Dates on the bottom bar:
 | `tune_svr.png` | TUNE SWR bar |
 | `lc_meter.png` | L/C METER |
 | `calibration.png` | OSL calibration with the measurement quality lines |
-| `config1.png` | Settings menu |
+| `config1.png` | Configuration menu |
 | `audio.png` | DSP: audio FFT and waterfall from the microphones |
 | `sstv.png` | SSTV receive |
 | `morse.png` | MORSE decoder |
@@ -261,7 +261,7 @@ Helpers:
 Button icons (history 2026-12-26):
 - A centred button without a subtitle gets an icon from the `IconFor` table in `ui.c`. The table maps labels to icons, ignoring case, e.g. EXIT/BACK ←, CANCEL ✕, OK ✓, SAVE floppy, SNAP camera, FREQ ↔, SCAN ▶, STOP ■, AUTO ⟳, DELETE/CLEAR/DEL bin, CAL target, CONFIG/GROUPS gear.
 - `.icon` on the button overrides the table (sweep: LOG/LOAD, SNAP/FREQ, sliders FAST/FINE/STOP).
-- Labels of centred buttons are in the small `FONT_FRAN`, so all screens look the same. Only title bar buttons (`UI_BarButton` sets `UI_F_BIG`, e.g. BACK, SAVE, GROUPS) and single keys (digits, letters, < > + −) keep the big `FONT_FRANBIG`.
+- Labels of centred buttons are in the small `FONT_FRAN`, so all screens look the same. Only title bar buttons (`UI_BarButton` sets `UI_F_BIG`, e.g. BACK, SAVE) and single keys (digits, letters, < > + −) keep the big `FONT_FRANBIG`.
 - If the icon and the label do not fit, only the label is drawn.
 - `UI_BarButton` with an icon has a narrower margin, so the bar title keeps its room.
 - Button look (logo colours, `UI_BTN_*` in `ui.h`): a blue border with a 6 px radius, a darker "glow" line inside it and a navy top-to-bottom gradient face (`btn_face` in `ui.c`). The label is white, the icon cyan. `UI_SELECTED` has an orange border, label and icon, `UI_DANGER` a red border, and `UI_PRIMARY` a solid orange fill of the same shape.
@@ -287,8 +287,9 @@ The bar under the tiles (y 256–271) holds:
 - the build date next to the version, and the clock in orange (RTC, or set on the device until the reset);
 - the battery indicator with the voltage. In the Battery menu, HIDE/SHOW hides it.
 
-The Settings menu has Colours, Config, Calibration, Battery and Date/Time.
-The Calibration menu has OSL Calibration, HW Calibration, S21 Gain Calibration, Oscillator Test and Signal Level.
+The Configuration menu (tile CONFIG) has Appearance, Parameters, Calibration, Battery and Clock.
+The Calibration menu has 1. Oscillator test, 2. HW calibration, 3. OSL calibration, s21 gain calibration and Sampling signal level.
+The Parameters groups are Si5351, OSL values, Analog/HW, Measure, Display and Communic. (`grpNames` in `config.c`, order of `CFG_GROUP_t`).
 
 ### 2.7 Function screens (`Src/analyzer/window/`)
 
@@ -336,7 +337,7 @@ The existing GPIO beeper sounds are unchanged. `SND_CODEC 0` in `sound.h` disabl
 Modulation is stopped before handling every touch (`FMMOD_Stop`).
 
 ### 2.10 Screen view over Ethernet (`net/`)
-Enabled in Config → Comm → `HTTP screen` (`CFG_PARAM_HTTP_ENABLE`, default Off). Works without a restart.
+Enabled in Parameters → Communic. → `HTTP screen` (`CFG_PARAM_HTTP_ENABLE`, default Off). Works without a restart.
 
 - `net.c`:
   - legacy HAL ETH, PHY LAN8742A (address 0), RMII;
@@ -890,7 +891,7 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
 - **Before:** one date on the screen: the RTC time in orange or, without an RTC, the build date in grey in place of the clock.
 - **Now (`mainwnd.c`):**
   - the build date always in grey next to the version: "ANDROOT v4.0   2026-12-26 18:51" (`DrawVersion()`, format by `DatumDDMMYYYY`, without "UT");
-  - the orange date and time (`DateTime()`, x = 220 and 305) only with an RTC or after setting them in Date/Time on the device, until the reset (`s_clockSet`, set in `MenuRTC()` without an RTC; time from `GetInternTime()`).
+  - the orange date and time (`DateTime()`, x = 220 and 305) only with an RTC or after setting them in Clock on the device, until the reset (`s_clockSet`, set in `MenuRTC()` without an RTC; time from `GetInternTime()`).
   - Cancel in the date field clears `s_clockSet`. Confirming the date and time clears `NoDate`.
   - The date from the config (`CFG_PARAM_Date`) is no longer shown in orange after a reset (the clock without an RTC does not run while off), but still stamps the files.
 - **Test:** `t64.py` (without an RTC: no orange clock; with `s_clockSet`: shown).
@@ -999,6 +1000,19 @@ Dates are the days the changes were made. Until the move to git (2026-12-26) fil
 - **Pitfall (DSP showed nothing after entering):** block A as master TX must send something before block B delivers the microphone data. Without that the spectrum appeared only after the first button click. `SND_MicStart` therefore sends 64 samples of silence at the start (`dma_start(0, 64, 0)`).
 - **Stronger button gradient:** `UI_BTN_TOP` (50, 84, 124) → `UI_BTN_BOT` (6, 12, 22), before (28, 46, 68) → (10, 18, 30). The panel has narrow viewing angles, and a weak gradient, including its inversion on a press, was barely visible on it.
 - **Warning windows** (`WARNING`, `WARNING_HOME` in `main.c`): `warn_wait_tap` calls `UI_Flash` on the OK/EXIT button instead of `UI_Click` alone. Example: S21 without a calibration shows only the warning with EXIT.
+
+### 2026-12-29: warning before OSL without the HW calibration
+- **Before:** the OSL window opened without a word when `errcorr.osl` was missing or did not match the settings. Such an OSL calibration is wrong after a later HW calibration, because the correction of the measurement changes.
+- **Now:** `OSL_CalWnd` (`oslcal.c`) checks `OSL_IsErrCorrLoaded()` on entry and shows the `WARNING` "No HW calibration". It does not block: after OK the OSL window opens as usual.
+- **Test:** `t53.py` (warning only without HW, a scan works after OK).
+
+### 2026-12-29: version 4.03 (menu names and order, warning before OSL)
+- `FW_VERSION` "4.03", `FW_VERSION_NUM` 403. Release **v4.03** with `ANDROOT_v4.03.hex` and `ANDROOT_v4.03.bin`.
+- **Menu names:** Settings → Configuration, Colours → Appearance, Config → Parameters, Date/Time → Clock. Theme Daylight/Inhouse → LIGHT/DARK, Beep → Sounds. Older entries of this history keep the old names.
+- **Calibration menu:** in the order in which the calibrations are made, the first three numbered: Oscillator test, HW, OSL; then s21 gain calibration and Sampling signal level.
+- **Parameter groups:** new order Si5351, OSL values (before: OSL calibr.), Analog/HW, Measure, Display, Communic. The button GROUPS is now BACK. The parameters and the configuration file did not change.
+- `UI_DrawButton` (`ui.c`): a tile label with a subtitle that leaves less than 12 px on the right is centred, so "Appearance" no longer touches the border.
+- `MANUAL.md` has the new names, order and screenshots.
 
 ---
 
@@ -1109,7 +1123,7 @@ Main tests:
 - `t49.py`: sweep spans;
 - `t51.py`: OSL calibration math, calibration file header, old format and mismatch messages;
 - `t52.py`: PNG files from the card (size, closing, centring) and band limits in the configuration;
-- `t53.py`: measurement quality lines in the calibration window, Cancel during a scan;
+- `t53.py`: measurement quality lines in the calibration window, Cancel during a scan, warning without the HW calibration;
 - `t54.py`: Oscillator Test (passes, 7th harmonic, CANCEL, Save with a restart);
 - `t55.py`: Si5351 driver waiting for the PLL lock, `GEN_Harmonic`;
 - `t56.py`: Signal Level screen and the calibration menu with 5 tiles;
@@ -1142,5 +1156,5 @@ The emulator checks screen layouts and touch logic. It does not check timing, RF
 3. SINGLE FREQ on a 50 Ω load: SWR ≈ 1.0. On 25 and 100 Ω loads: SWR ≈ 2.0.
 4. FREQ SWEEP in FAST, FINE and AUTO modes, markers M1–M3 and the box, across the harmonic changeovers.
 5. Clicks: codec sound and a 20 ms beep.
-6. Config → HTTP screen On. The address appears at the bottom of the menu, and the browser view reacts to clicks.
+6. Parameters → Communic. → HTTP screen On. The address appears at the bottom of the menu, and the browser view reacts to clicks.
 7. Screen rotation (FLIP) and touch in both orientations.

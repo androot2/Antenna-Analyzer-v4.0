@@ -737,13 +737,13 @@ static void ColoursRow(int r)
     switch (r)
     {
     case 0:
-        UI_Segmented(SEG_ROW_Y(0), "Theme", "Daylight", "Inhouse", ColourSelection == 1 ? 0 : 1);
+        UI_Segmented(SEG_ROW_Y(0), "Theme", "LIGHT", "DARK", ColourSelection == 1 ? 0 : 1);
         break;
     case 1:
-        UI_Segmented(SEG_ROW_Y(1), "Lines", "Thin", "Fat", FatLines ? 1 : 0);
+        UI_Segmented(SEG_ROW_Y(1), "Lines", "THIN", "FAT", FatLines ? 1 : 0);
         break;
     default:
-        UI_Segmented(SEG_ROW_Y(2), "Beep", "Off", "On", BeepOn1 == 1 ? 1 : 0);
+        UI_Segmented(SEG_ROW_Y(2), "Sounds", "OFF", "ON", BeepOn1 == 1 ? 1 : 0);
         break;
     }
 }
@@ -760,7 +760,7 @@ static void Colours(void)
 
     WaitRelease();
     SetColours();
-    UI_Begin("Colours & Beep");
+    UI_Begin("Appearance");
     UI_DrawButton(&b[0], 0);
     BarBattery();
     for (int r = 0; r < 3; r++)
@@ -1135,9 +1135,9 @@ static void MenuRTC(void)
 //------------------------------------------------------------------------------
 // Settings menu
 //------------------------------------------------------------------------------
-static const char *const set_lbl[5] = {"Colours", "Config", "Calibration",
-                                       "Battery", "Date/Time"};
-static const char *const set_sub[5] = {"Theme, lines, beep", "All parameters", "OSL, HW, S21, Fmax",
+static const char *const set_lbl[5] = {"Appearance", "Parameters", "Calibration",
+                                       "Battery", "Clock"};
+static const char *const set_sub[5] = {"Theme, lines, beep", "All parameters", "Max F, HW, OSL, s21",
                                        "Voltage display", "Clock setting"};
 
 static void MenuSettings(void)
@@ -1152,7 +1152,7 @@ static void MenuSettings(void)
     InitVoltage();
     for (;;)
     {
-        UI_Begin("Settings");
+        UI_Begin("Configuration");
         UI_DrawButtons(b, 6);
         BarBattery();
         UI_End();
@@ -1414,10 +1414,9 @@ void OsciTest(void)
 //------------------------------------------------------------------------------
 // Calibration menu
 //------------------------------------------------------------------------------
-static const char *const cal_lbl[5] = {"OSL Calibration", "HW Calibration", "S21 Gain Calibration", "Oscillator Test", "Signal Level"};
-static const char *const cal_sub[5] = {"Use the calibration kit: Open, Short, Load", "Only at first run",
-                                       "For VNA transmission", "Find the Si5351 maximum frequency",
-                                       "Codec input level vs frequency"};
+static const char *const cal_lbl[5] = {"1. Oscillator test", "2. HW calibration", "3. OSL calibration",  "s21 gain calibration", "Sampling signal level"};
+static const char *const cal_sub[5] = {"Find the Si5351 maximum frequency", "Device variation calibration", "Use the calibration kit: Open, Short, Load",
+                                       "For VNA transmission", "Codec input level vs frequency"};
 
 static void MenuCalibration(void)
 {
@@ -1425,8 +1424,7 @@ static void MenuCalibration(void)
     b[0] = UI_BarButton(0, "BACK", UI_NORMAL);
     for (int i = 0; i < 5; i++)
         b[1 + i] = (UI_Button_t){.x = UI_M, .y = UI_TOP + i * 44, .w = UI_W - 2 * UI_M, .h = 40,
-                                 .label = cal_lbl[i], .sub = cal_sub[i],
-                                 .flags = UI_F_CHEVRON | (i == 1 ? UI_F_SUBWARN : 0)};
+                                 .label = cal_lbl[i], .sub = cal_sub[i], .flags = UI_F_CHEVRON};
 
     WaitRelease();
     for (;;)
@@ -1449,16 +1447,16 @@ static void MenuCalibration(void)
         case 0:
             return;
         case 1:
-            OSL_CalWnd();
+        	OsciTest();
             break;
         case 2:
             OSL_CalErrCorr();
             break;
         case 3:
-            OSL_CalTXCorr();
+        	OSL_CalWnd();
             break;
         case 4:
-            OsciTest();
+        	OSL_CalTXCorr();
             break;
         default:
             SigLevel_Proc();

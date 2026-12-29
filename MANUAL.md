@@ -1,6 +1,6 @@
 # EU1KY Antenna Analyzer: user manual
 
-For firmware **ANDROOT v4.02** on the STM32F746G-Discovery board. How the firmware works inside is described in
+For firmware **ANDROOT v4.03** on the STM32F746G-Discovery board. How the firmware works inside is described in
 [DOCUMENTATION.md](DOCUMENTATION.md).
 
 The screenshots are drawn by the real firmware running in the PC emulator, with calculated loads (a 20 m dipole, a cable,
@@ -12,8 +12,8 @@ a filter, a crystal), so your numbers will differ. The SSTV and web view picture
 2. [First start](#2-first-start)
 3. [Common controls](#3-common-controls)
 4. [Understanding the results](#4-understanding-the-results)
-5. [Settings: colours, battery, date](#5-settings-colours-battery-date)
-6. [Configuration: every parameter](#6-configuration-every-parameter)
+5. [Configuration: appearance, battery, clock](#5-configuration-appearance-battery-clock)
+6. [Parameters: every setting](#6-parameters-every-setting)
 7. [Calibration](#7-calibration)
 8. [Antenna measurements](#8-antenna-measurements): FREQ SWEEP, SINGLE FREQ, TUNE SWR, MULTI SWR
 9. [Cables, filters and parts](#9-cables-filters-and-parts): S21-GAIN, TDR, QUARTZ, L/C METER
@@ -43,10 +43,10 @@ and cannot save anything.
 
 1. Insert the SD card and switch on. The logo stays for some seconds; tap to skip it.
 2. Do the calibrations **in this order** (CONFIG → Calibration, see [chapter 7](#7-calibration)):
-   1. **Oscillator Test**: finds the highest usable frequency.
-   2. **HW Calibration**: corrects the electronics.
-   3. **OSL Calibration**: Short, Load and Open at the end of your cable or adapter.
-   4. **S21 Gain Calibration**: only for S21-GAIN.
+   1. **Oscillator test**: finds the highest usable frequency.
+   2. **HW calibration**: corrects the electronics.
+   3. **OSL calibration**: Short, Load and Open at the end of your cable or adapter.
+   4. **s21 gain calibration**: only for S21-GAIN.
    5. **L/C calibration**: only for L/C METER, inside that screen.
 3. Check: connect the 50 Ω load and open FREQ SWEEP. SWR should be 1.00 and Z about 50 + j0 over the whole band.
 
@@ -74,7 +74,7 @@ and cannot save anything.
 | USB HS READER | The SD card as a USB disk |
 | TETRIS, 3D CUBE | For fun |
 | FLIP SCREEN | Turns the picture and the touch by 180° and remembers it |
-| CONFIG | Settings and calibration |
+| CONFIG | Appearance, parameters, calibration, battery and clock |
 
 Bottom bar, from the left: firmware version and build date (or the web address, when the [web view](#web-view) is on),
 the clock in orange (when it is set), battery voltage and charge.
@@ -203,12 +203,12 @@ Compare the result with the data sheet of the cable. A much higher loss means wa
 | Value | Where | Meaning |
 |---|---|---|
 | **S21** | S21-GAIN | Output relative to input in dB. 0 dB = no change, −3 dB = half the power, −20 dB = 1/100, positive = gain. |
-| **Z0** | everywhere | Reference impedance for SWR, S11, MCL and the Smith chart, set in Config. |
+| **Z0** | everywhere | Reference impedance for SWR, S11, MCL and the Smith chart, set in Parameters. |
 | **Vf** | TDR | Velocity factor: speed in the cable relative to light, typically 0.66–0.88. |
 | **Fs, Fp** | QUARTZ | Series resonance (lowest impedance) and parallel resonance (highest impedance). |
 | **E %** | L/C METER | Spread of the result within the range. Small = reliable. |
 | **dBm** | FIND SIGNAL, RF GEN | Power relative to 1 mW: 0 dBm = 1 mW, 10 dBm = 10 mW, −30 dBm = 1 µW. |
-| **dBFS** | Signal Level, DSP | Level relative to the converter maximum. 0 = overload. |
+| **dBFS** | Sampling signal level, DSP | Level relative to the converter maximum. 0 = overload. |
 
 ### Smith chart
 
@@ -226,28 +226,28 @@ One picture shows R and X together:
 
 ---
 
-## 5. Settings: colours, battery, date
+## 5. Configuration: appearance, battery, clock
 
 Tile **CONFIG** in the main menu.
 
 <p align="center">
-<img src="screens/manual/settings.png" alt="Settings menu" width="480">
+<img src="screens/manual/settings.png" alt="Configuration menu" width="480">
 </p>
 
-### Colours
+### Appearance
 
 <p align="center">
-<img src="screens/manual/colours.png" alt="Colours and Beep" width="400">
-<img src="screens/manual/sweep_daylight.png" alt="Sweep in the Daylight theme" width="400">
+<img src="screens/manual/colours.png" alt="Appearance" width="400">
+<img src="screens/manual/sweep_daylight.png" alt="Sweep in the LIGHT theme" width="400">
 </p>
 
 Changes are saved immediately.
 
 | Setting | Values | Effect |
 |---|---|---|
-| **Theme** | Daylight / Inhouse | White background for use in the sun / black background for indoors. It changes the measurement graphs; the menus stay dark. |
-| **Lines** | Thin / Fat | Thickness of the curves. Fat is easier to see outdoors, Thin shows more detail. |
-| **Beep** | Off / On | Click sound of the buttons. |
+| **Theme** | LIGHT / DARK | White background for use in the sun / black background for indoors. It changes the measurement graphs; the menus stay dark. |
+| **Lines** | THIN / FAT | Thickness of the curves. FAT is easier to see outdoors, THIN shows more detail. |
+| **Sounds** | OFF / ON | Click sound of the buttons. |
 
 ### Battery
 
@@ -269,7 +269,7 @@ and tap **Calibrate full**. "Measured" should now show the same voltage.
 
 The percentage is linear between Empty and Full. It turns red at 25 %. A lithium battery does not discharge linearly, so treat it as an estimate.
 
-### Date/Time
+### Clock
 
 <p align="center">
 <img src="screens/manual/date.png" alt="Date window" width="480">
@@ -281,21 +281,60 @@ Without an RTC module the clock runs only until the next restart.
 
 ---
 
-## 6. Configuration: every parameter
+## 6. Parameters: every setting
 
-Settings → **Config**.
+CONFIG → **Parameters**.
 
 <p align="center">
 <img src="screens/manual/config_groups.png" alt="Parameter groups" width="400">
 <img src="screens/manual/config_item.png" alt="One parameter" width="400">
 </p>
 
-- Tap a group, then use `<` `>` to choose a parameter and `−` `+` to change it. **GROUPS** goes back to the list.
+- Tap a group, then use `<` `>` to choose a parameter and `−` `+` to change it. **BACK** goes back to the list and keeps the changes until you leave it.
 - **SAVE** stores the changes. If a changed parameter needs it, the analyzer restarts.
 - **BACK** in the group list **discards** unsaved changes.
 
 Default values are in **bold**. *Hidden* parameters are visible only with **Show hidden = Yes** (group Display).
 "Recalibrate" means HW and OSL, then S21 and L/C if you use them.
+
+### Si5351
+
+The clock generator. All parameters except the 7th harmonic are *hidden*.
+
+| Parameter | Values | What it changes |
+|---|---|---|
+| Crystal freq | 25, 26, **27**, 30, 32, 33 MHz | Crystal fitted on the board. A wrong value makes all frequencies wrong. |
+| I2C address | Autodetect, **C0h**, C4h, CEh | Address of the chip |
+| Freq corr. | ±1 Hz, ±200 Hz steps | Correction of the crystal. Measure the RF GEN output with a frequency counter and adjust. |
+| Max freq | 160, 200, 260, 270, 280, 290 MHz | Highest frequency generated directly; above it harmonics are used. Set by the Oscillator test. |
+| Crystal caps | 6, 8, **10** pF | Load capacitance of the crystal. Restart, then repeat the Oscillator test. |
+| 7th harmonic | **Off**, On | Extends the range above 5 × max freq. The signal there is weak and noisy. Recalibrate. |
+
+### OSL values
+
+| Parameter | Values | What it changes |
+|---|---|---|
+| OSL selected | **A** … P, None | Active calibration file. Keep one for each cable or adapter. None = no correction. |
+| OSL N scans | 1 … **5** … 15 | Averaging during OSL and HW calibration. More = better calibration, longer wait. |
+| OSL R load | **50**, 75, 100, 150 Ω | Real resistance of your Load standard |
+| OSL R short | 0, **5**, 10 Ω | Real resistance of your Short standard |
+| OSL R open | 300, 333, **500**, 750, 1000 Ω, Open | Real resistance of your Open standard |
+
+> **Check these three values before the first calibration.** With an ordinary kit (a real short and a real open) set **0** and **Open**.
+> The defaults 5 / 50 / 500 Ω are for a kit made of resistors. Wrong values make every later measurement wrong.
+
+### Analog/HW
+
+This whole group is *hidden*. It describes the hardware, so change it only when you know your circuit.
+
+| Parameter | Values | What it changes |
+|---|---|---|
+| PGA gain | −15 … **+12** … +30 dB | Gain before the converter. Too high = overload, too low = noise. Check with [Sampling signal level](#sampling-signal-level). Restart, recalibrate. |
+| LIN attenuation | **0** … 30 dB | Digital attenuation of both channels. Restart, repeat the S21 calibration. |
+| RF bridge Rm | 1, 2, **5.1**, 10 Ω | Current-sensing resistor in the bridge. Must match the board. Recalibrate. |
+| RF bridge Radd | 33 … **200** Ω | Series resistor in the bridge. Must match the board. Recalibrate. |
+| Band f min | **100** … 500 kHz | Lowest frequency. Restart, recalibrate. |
+| Band f max | 150 … **1250** … 2000 MHz | Highest frequency. The Oscillator test sets it for you. Restart, recalibrate. |
 
 ### Measure
 
@@ -319,54 +358,6 @@ Default values are in **bold**. *Hidden* parameters are visible only with **Show
 > 3rd N − 4, fundamental N − 6 (at least 1). With N = 5 the fundamental range uses 1 scan. To reduce noise there, set N above 7.
 > TDR and S21-GAIN always use the full N.
 
-### OSL calibr.
-
-| Parameter | Values | What it changes |
-|---|---|---|
-| OSL selected | **A** … P, None | Active calibration file. Keep one for each cable or adapter. None = no correction. |
-| OSL N scans | 1 … **5** … 15 | Averaging during OSL and HW calibration. More = better calibration, longer wait. |
-| OSL R load | **50**, 75, 100, 150 Ω | Real resistance of your Load standard |
-| OSL R short | 0, **5**, 10 Ω | Real resistance of your Short standard |
-| OSL R open | 300, 333, **500**, 750, 1000 Ω, Open | Real resistance of your Open standard |
-
-> **Check these three values before the first calibration.** With an ordinary kit (a real short and a real open) set **0** and **Open**.
-> The defaults 5 / 50 / 500 Ω are for a kit made of resistors. Wrong values make every later measurement wrong.
-
-### Analog/HW
-
-This whole group is *hidden*. It describes the hardware, so change it only when you know your circuit.
-
-| Parameter | Values | What it changes |
-|---|---|---|
-| PGA gain | −15 … **+12** … +30 dB | Gain before the converter. Too high = overload, too low = noise. Check with [Signal Level](#signal-level). Restart, recalibrate. |
-| LIN attenuation | **0** … 30 dB | Digital attenuation of both channels. Restart, repeat the S21 calibration. |
-| RF bridge Rm | 1, 2, **5.1**, 10 Ω | Current-sensing resistor in the bridge. Must match the board. Recalibrate. |
-| RF bridge Radd | 33 … **200** Ω | Series resistor in the bridge. Must match the board. Recalibrate. |
-| Band f min | **100** … 500 kHz | Lowest frequency. Restart, recalibrate. |
-| Band f max | 150 … **1250** … 2000 MHz | Highest frequency. The Oscillator Test sets it for you. Restart, recalibrate. |
-
-### SI5351
-
-The clock generator. All parameters except the 7th harmonic are *hidden*.
-
-| Parameter | Values | What it changes |
-|---|---|---|
-| Crystal freq | 25, 26, **27**, 30, 32, 33 MHz | Crystal fitted on the board. A wrong value makes all frequencies wrong. |
-| I2C address | Autodetect, **C0h**, C4h, CEh | Address of the chip |
-| Freq corr. | ±1 Hz, ±200 Hz steps | Correction of the crystal. Measure the RF GEN output with a frequency counter and adjust. |
-| Max freq | 160, 200, 260, 270, 280, 290 MHz | Highest frequency generated directly; above it harmonics are used. Set by the Oscillator Test. |
-| Crystal caps | 6, 8, **10** pF | Load capacitance of the crystal. Restart, then repeat the Oscillator Test. |
-| 7th harmonic | **Off**, On | Extends the range above 5 × max freq. The signal there is weak and noisy. Recalibrate. |
-
-### Communic.
-
-| Parameter | Values | What it changes |
-|---|---|---|
-| HTTP screen | **Off**, On | Shows and controls the analyzer in a [web browser](#web-view) |
-| COM port | **COM1 (ST-Link)**, COM2 | Serial port for PC programs. *Hidden*, restart. |
-| COM baudrate | 9600 … **38400** … 115200 | Speed; must be the same in the PC program. *Hidden*, restart. |
-| Serial emulation | **AA600**, N2PK Linsmith, NanoVNA | Which instrument the PC program sees |
-
 ### Display
 
 | Parameter | Values | What it changes |
@@ -380,11 +371,20 @@ The clock generator. All parameters except the 7th harmonic are *hidden*.
 | Cursor | No Auto Cursor, **Auto Cursor**, Strict Auto Cursor | No = stays where you put it. Auto = at the lowest SWR until you move it. Strict = always returns to the lowest SWR. |
 | Show logo time | 2, 5, **10**, 20 s | How long the logo stays. Your own logo (480×272): `/aa/logo.bmp` or `/aa/logo.png`. |
 
+### Communic.
+
+| Parameter | Values | What it changes |
+|---|---|---|
+| HTTP screen | **Off**, On | Shows and controls the analyzer in a [web browser](#web-view) |
+| COM port | **COM1 (ST-Link)**, COM2 | Serial port for PC programs. *Hidden*, restart. |
+| COM baudrate | 9600 … **38400** … 115200 | Speed; must be the same in the PC program. *Hidden*, restart. |
+| Serial emulation | **AA600**, N2PK Linsmith, NanoVNA | Which instrument the PC program sees |
+
 ---
 
 ## 7. Calibration
 
-Settings → **Calibration**.
+CONFIG → **Calibration**.
 
 <p align="center">
 <img src="screens/manual/calibration_menu.png" alt="Calibration menu" width="480">
@@ -392,7 +392,7 @@ Settings → **Calibration**.
 
 | Calibration | What it removes | Needed for | When |
 |---|---|---|---|
-| **Oscillator Test** | Finds the frequency limits | everything | once, first |
+| **Oscillator test** | Finds the frequency limits | everything | once, first |
 | **HW** | Differences between the two receiver channels | all impedance measurements | once, and after hardware changes |
 | **OSL** | Errors of the bridge, connector and cable | all impedance measurements | for each cable or adapter |
 | **S21** | Frequency response of the output, input and cables | S21-GAIN | when the S21 cables change |
@@ -404,10 +404,10 @@ Repeat OSL also after a new HW calibration and when you change the cable. Let th
 At start-up the analyzer compares the calibration files with the settings. "**Calibration does not match**" lists what differs and what to repeat.
 It checks only the frequency range and steps. It **does not notice** a changed PGA gain, bridge resistor, cable or standard value, so remember those yourself.
 
-### Oscillator Test
+### Oscillator test
 
 <p align="center">
-<img src="screens/manual/oscillator_test.png" alt="Oscillator Test" width="480">
+<img src="screens/manual/oscillator_test.png" alt="Oscillator test" width="480">
 </p>
 
 The highest frequency differs between Si5351 chips. The test raises the frequency until the signal disappears, in several passes,
@@ -440,11 +440,14 @@ and you see the impedance of the antenna itself.
 <img src="screens/manual/cal_osl_running.png" alt="Scan running, with an overloaded input" width="400">
 </p>
 
-1. Choose a file (Config → OSL selected) and check the standard values there. They are shown next to the names.
+1. Choose a file (Parameters → OSL values → OSL selected) and check the standard values there. They are shown next to the names.
 2. Connect the standard and tap its button: **Short**, **Load**, **Open**, in any order. Wait for the end of each scan.
 3. When all three are done, **SAVE** appears. Without it nothing is stored.
 
 **CANCEL** stops at any time and restores the previous calibration.
+
+"**No HW calibration**" on entry means the [HW calibration](#hw-calibration) is missing or does not match the settings. Tap OK, then CANCEL, and do HW first.
+You can continue without it, but OSL must then be repeated after the HW calibration.
 
 The two lines at the bottom show the quality, now and the worst so far:
 
@@ -464,15 +467,15 @@ no spread can be calculated.
 </p>
 
 1. Connect S1 and S2 directly with your coaxial cable and tap **1. Cable only**. This sets the 0 dB line.
-2. Insert the attenuator chosen in Config (Attenuator for S21) and tap **2. With attenuator**. This sets the dB scale.
+2. Insert the attenuator chosen in Parameters (Attenuator for S21) and tap **2. With attenuator**. This sets the dB scale.
 
 After the second step the result is saved. BACK after the first step saves it without the attenuator point, which is less accurate.
 "No signal" means the cable is missing or broken.
 
-### Signal Level
+### Sampling signal level
 
 <p align="center">
-<img src="screens/manual/signal_level.png" alt="Signal Level" width="480">
+<img src="screens/manual/signal_level.png" alt="Sampling signal level" width="480">
 </p>
 
 This is a check, not a calibration. It shows how strong the signal at the converter is over the whole band.
@@ -815,7 +818,7 @@ Sends a digital message with a few milliwatts. **You need an amateur radio licen
 | **SEND NOW** | Starts at once, without waiting. For tests only: nobody can decode a message sent at the wrong time. |
 | **STOP TX** | Appears while sending; stops it |
 
-The clock must be right to about one second. Set it in [Date/Time](#datetime).
+The clock must be right to about one second. Set it in [Clock](#clock).
 
 ---
 
@@ -899,7 +902,7 @@ Connect the USB HS socket to a PC. The SD card appears as a disk. **Eject it on 
 <img src="screens/webaccess.png" alt="The analyzer in a web browser" width="480">
 </p>
 
-1. Connect a network cable and set Config → Communic. → **HTTP screen = On**.
+1. Connect a network cable and set Parameters → Communic. → **HTTP screen = On**.
 2. Read the address at the bottom left of the main menu and open it in a browser on the same network.
 
 You see the live screen. The mouse works as touch; the arrow keys, space and P control Tetris. **PAUSE** stops the picture and **SAVE PNG** saves it on the PC.
@@ -907,7 +910,7 @@ There is no password, so use it only in your own network.
 
 ### PC programs
 
-With the ST-Link USB cable the analyzer can work with PC programs. Choose the instrument in Config → Communic. → **Serial emulation**:
+With the ST-Link USB cable the analyzer can work with PC programs. Choose the instrument in Parameters → Communic. → **Serial emulation**:
 AA600 (RigExpert AntScope), N2PK Linsmith, or NanoVNA. Set the same baud rate in the program.
 
 ### TETRIS and 3D CUBE
@@ -926,9 +929,9 @@ Drag the cube to spin it.
 
 | Problem | Likely cause and remedy |
 |---|---|
-| Wrong SWR with a 50 Ω load | OSL missing or made with wrong standard values. Check Config → OSL calibr. and repeat OSL. |
+| Wrong SWR with a 50 Ω load | OSL missing or made with wrong standard values. Check Parameters → OSL values and repeat OSL. |
 | "Calibration does not match" at start-up | The settings changed after the calibration. Repeat what the message lists. |
-| "No signal" in SINGLE FREQ | The frequency is too high for the Si5351 (run the Oscillator Test), or a hardware fault. |
+| "No signal" in SINGLE FREQ | The frequency is too high for the Si5351 (run the Oscillator test), or a hardware fault. |
 | Red values during OSL | Overload. Lower the PGA gain, then repeat HW and OSL. |
 | Noisy curve | Raise Sweep N scans (above 7 for the low range) or IQ N samples; use FINE. |
 | Spikes at certain frequencies | A strong station nearby. Set IQ window = Hann. |

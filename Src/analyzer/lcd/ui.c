@@ -562,7 +562,8 @@ void UI_DrawButton(const UI_Button_t *b, int pressed)
             }
             else
             {
-                UI_Text(f, b->x + 12, top, b->label, tc);
+                const int fw = FONT_GetStrPixelWidth(f, b->label);
+                UI_Text(f, b->x + (fw > b->w - 24 ? (b->w - fw) / 2 : 12), top, b->label, tc); // long label: centred, off the border
                 UI_Text(FONT_FRAN, b->x + 12, top + fh + 2, b->sub, sc);
             }
         }

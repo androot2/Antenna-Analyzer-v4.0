@@ -35,6 +35,11 @@ def mid(q):                                   # a frame in the middle of the Sho
         e.shots.append(('Short at 50 %', e.img()))
     return 'real'
 e.stub('progress_cb', mid)
+HW = [1]; W = [0]                             # HW calibration loaded; WARNING calls
+e.stub('OSL_IsErrCorrLoaded', lambda q: HW[0])
+def warn(q):
+    W[0] += 1; return 'real'
+e.stub('WARNING', warn)
 e.call('OSL_CalWnd', (), [('idle', 3), ('shot', 'before'), ('tap', 240, 52 + 26), ('idle', 3000), ('shot', 'after Short'),
                           ('tap', 30, 22), ('idle', 5)], tmo=1200)
 sp, ph = e.var('dbg_spread', f='<f'), e.var('dbg_phsd', f='<f')
@@ -51,5 +56,11 @@ e.call('OSL_CalErrCorr', (), [('idle', 3), ('tap', 240, 52 + 84 + 33), ('idle', 
 nhw = cnt[0]
 print('points before Cancel: OSL %d, HW %d (of 1500)' % (nosl, nhw))
 ok = ok and 0 < nosl < 200 and 0 < nhw < 200
+# without the HW calibration: a warning first, OK leads to the OSL window
+nw = W[0]; HW[0] = 0; cnt[0] = 0
+e.call('OSL_CalWnd', (), [('idle', 5), ('shot', 'no HW calibration'), ('tap', 240, 204), ('idle', 10), ('shot', 'after OK'),
+                          ('tap', 240, 52 + 26), ('idle', 20), ('tap', 30, 22), ('idle', 400)], tmo=1200)
+print('warnings: HW loaded %d, not loaded %d; points after OK %d' % (nw, W[0] - nw, cnt[0]))
+ok = ok and nw == 0 and W[0] == 1 and cnt[0] > 0
 e.sheet(os.path.join(T, 'o', 't53.png'), 1)
 print('RESULT', 'OK' if ok else 'FAIL')

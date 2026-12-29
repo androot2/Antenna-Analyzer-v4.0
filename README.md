@@ -14,10 +14,10 @@ Claude and I pushed this project almost to its hardware limits. If you find a bu
 ## Accurate and fast measurement
 
 IQ measurement at fs/4 instead of the FFT path: faster, more reliable and more accurate. Before every measurement the
-firmware waits until the Si5351 PLL is locked. Above the Si5351 limit the 3rd, 5th and (Config "7th harmonic") 7th harmonic
-is used, so the band goes up to 2000 MHz; the Oscillator Test finds the limits of your Si5351 and shows the result of every pass.
+firmware waits until the Si5351 PLL is locked. Above the Si5351 limit the 3rd, 5th and (Parameters "7th harmonic") 7th harmonic
+is used, so the band goes up to 2000 MHz; the Oscillator test finds the limits of your Si5351 and shows the result of every pass.
 
-Averaging follows the harmonic: the weaker the signal, the more blocks per point. "N scans" in Config is the number for the
+Averaging follows the harmonic: the weaker the signal, the more blocks per point. "N scans" in Parameters is the number for the
 7th harmonic; the 5th uses N − 2, the 3rd N − 4 and the fundamental N − 6 (at least 1), so low frequencies stay fast and
 high frequencies stay quiet.
 
@@ -31,7 +31,7 @@ across the changeovers to the 3rd and 5th harmonic.
 New user interface: dark menus and windows in one style, double-buffered LCD, no flicker. Fast response, no waiting for the
 screen to refresh.
 
-<p align="center"><img src="screens/config1.png" alt="Settings" width="480"></p>
+<p align="center"><img src="screens/config1.png" alt="Configuration menu" width="480"></p>
 
 ## Frequency sweep
 
@@ -83,7 +83,7 @@ Audio FFT with a waterfall from the built-in microphones, SSTV Robot36 receive, 
 
 ## Just for fun
 
-Tetris (also playable from the browser) and a textured 3D cube with music. Also new: the Signal Level window,
+Tetris (also playable from the browser) and a textured 3D cube with music. Also new: the Sampling signal level window,
 which shows the codec input level over the whole band.
 
 <p align="center"><img src="screens/tetris.png" alt="Tetris" width="400"></p>

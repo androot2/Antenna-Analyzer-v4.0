@@ -226,6 +226,11 @@ void OSL_CalWnd(void)
     if (-1 == OSL_GetSelected())
         return;
 
+    if (!OSL_IsErrCorrLoaded())
+        WARNING("No HW calibration", "Run the HW calibration first, then OSL.\n"
+                                     "An OSL calibration made without it must\n"
+                                     "be repeated after the HW calibration.");
+
     static void (*const scan[3])(void (*)(uint32_t)) = {OSL_ScanShort, OSL_ScanLoad, OSL_ScanOpen};
     static const char *const names[3] = {"Short", "Load", "Open"};
     STEP_STATE_t st[3] = {STEP_TODO, STEP_TODO, STEP_TODO};

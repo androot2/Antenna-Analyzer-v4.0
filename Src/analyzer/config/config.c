@@ -42,17 +42,17 @@ typedef enum
 // Parameter groups shown in the configuration editor (group 0 = default)
 typedef enum
 {
-    CFG_GRP_MEAS = 0,
+    CFG_GRP_SYNTH = 0,
     CFG_GRP_OSL,
     CFG_GRP_HW,
-    CFG_GRP_SYNTH,
-    CFG_GRP_COMM,
+    CFG_GRP_MEAS,
     CFG_GRP_SYS,
+    CFG_GRP_COMM,
     CFG_GRP_COUNT
 } CFG_GROUP_t;
 
-static const char *const grpNames[CFG_GRP_COUNT] = {
-    "Measure", "OSL calibr.", "Analog/HW", "SI5351", "Communic.", "Display"};
+static const char *const grpNames[CFG_GRP_COUNT] = {"Si5351", "OSL values", "Analog/HW",
+													"Measure","Display", "Communic.",};
 
 typedef struct
 {
@@ -969,7 +969,7 @@ static int CFG_ItemsWnd(uint32_t group)
         return 0;
     selected_param = (uint32_t)first;
 
-    ib[IB_BACK] = UI_BarButton(0, "GROUPS", UI_NORMAL);
+    ib[IB_BACK] = UI_BarButton(0, "BACK", UI_NORMAL);
     ib[IB_SAVE] = UI_BarButton(1, "SAVE", UI_PRIMARY);
     ib[IB_PREV] = (UI_Button_t){.x = UI_M, .y = UI_TOP, .w = 52, .h = 44, .label = "<", .flags = UI_F_CENTER};
     ib[IB_NEXT] = (UI_Button_t){.x = UI_W - UI_M - 52, .y = UI_TOP, .w = 52, .h = 44, .label = ">", .flags = UI_F_CENTER};
@@ -1062,7 +1062,7 @@ static int CFG_GroupWnd(void)
     rqExit = RQ_NONE;
     TOUCH_WaitRelease();
 
-    UI_Begin("Configuration");
+    UI_Begin("Parameters");
     UI_DrawButtons(b, n);
     UI_TextC(FONT_FRAN, 0, UI_TILE_Y(2) + 20, UI_W, 16, "BACK discards unsaved changes", UI_SUB);
     UI_End();

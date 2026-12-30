@@ -23,6 +23,8 @@
 #include "sound.h"
 #include "config.h" // BeepOn1
 
+extern void Sleep(uint32_t nms);
+
 #define MAXF 6000   // longest sound, frames (125 ms at 48 kHz)
 #define TONEF 4800  // longest tone period buffer, frames
 #define HP_VOL 0x36 // headphone volume: 0x39 = 0 dB, 1 dB steps
@@ -160,10 +162,11 @@ void SND_Start(uint32_t rate)
 //                                 Sounds
 //==============================================================================
 static const SND_Music_t *s_music; // playing music, NULL = none
+static int s_stream;               // SND_StreamStart .. SND_StreamStop
 
 void SND_Play(int snd)
 {
-    if (snd < 0 || snd >= SND_COUNT || !ours() || s_tone || s_music)
+    if (snd < 0 || snd >= SND_COUNT || !ours() || s_tone || s_music || s_stream)
         return; // during the Tune SWR tone the GPIO beep is enough
 
     const int from = dma_stop();
@@ -183,6 +186,16 @@ void SND_Play(int snd)
     }
     d[2 * n - 2] = d[2 * n - 1] = 0;
     dma_start(nb, n, 0);
+}
+
+void SND_Wait(void)
+{
+    const uint32_t t0 = HAL_GetTick();
+    if (!ours() || (STREAM->CR & (DMA_SxCR_EN | DMA_SxCR_CIRC)) != DMA_SxCR_EN)
+        return; // silent, or a continuous sound
+    while ((STREAM->CR & DMA_SxCR_EN) && HAL_GetTick() - t0 < 150)
+        Sleep(1);
+    Sleep(10); // the analog output settles
 }
 
 // Microphone windows (DSP, Morse, SSTV): codec in and out at once, as DSP_Init does for the line input
@@ -211,7 +224,7 @@ void SND_Tone(uint32_t hz)
         hz = 100;
     if (hz > 2000)
         hz = 2000;
-    if (hz == s_tone || !ours())
+    if (hz == s_tone || !ours() || s_stream)
         return;
 
     // the phase reached by the playing tone: the new one goes on from it
@@ -462,11 +475,71 @@ void SND_MusicPoll(void)
     music_fill(n);
 }
 
+static int ring_read_pos(void) // next frame the DMA reads
+{
+    const int r = RING - (int)(STREAM->NDTR / 2);
+    return r >= RING ? 0 : r;
+}
+
+void SND_StreamStart(void)
+{
+    if (!ours())
+        return;
+    if (s_tone)
+        SND_ToneOff();
+    dma_stop();
+    memset(s_ring, 0, sizeof(s_ring));
+    s_stream = 1;
+    s_wpos = RING / 2;
+    dma_start(-1, RING, 1);
+}
+
+void SND_StreamWrite(const int16_t *p, int n)
+{
+    if (!s_stream)
+        return;
+    const int lead = (s_wpos - ring_read_pos() + RING) % RING; // the input has the same clock: RING / 2 minus the delay of the caller
+    if (lead < 64 || lead > RING * 3 / 4)
+    { // the caller was late: silence, then a new start
+        memset(s_ring, 0, sizeof(s_ring));
+        s_wpos = (ring_read_pos() + RING / 2) % RING;
+    }
+    while (n-- > 0)
+    {
+        s_ring[2 * s_wpos] = s_ring[2 * s_wpos + 1] = *p++;
+        if (++s_wpos >= RING)
+            s_wpos = 0;
+    }
+}
+
+int SND_StreamRoom(void)
+{
+    if (!s_stream)
+        return 0;
+    const int lead = (s_wpos - ring_read_pos() + RING) % RING;
+    return lead > RING * 3 / 4 ? RING / 2 : (lead < RING / 2 ? RING / 2 - lead : 0); // far ahead = late
+}
+
+static void ring_end(void);
+
+void SND_StreamStop(void)
+{
+    if (!s_stream)
+        return;
+    s_stream = 0;
+    ring_end();
+}
+
 void SND_MusicStop(void)
 {
     if (!s_music)
         return;
     s_music = NULL;
+    ring_end();
+}
+
+static void ring_end(void)
+{
     if (!ours())
         return;
     // fade out from the samples about to be played

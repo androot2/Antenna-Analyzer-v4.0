@@ -112,6 +112,8 @@ extern "C"
     uint32_t LCD_GetFlipCount(void);
 
     void LCD_DrawBitmap(LCDPoint origin, const uint8_t *bmpData, uint32_t bmpDataSize);
+    ///Picture of w x h palette indices, packed: n < 128: n + 1 bytes follow, n >= 128: the next byte n - 125 times
+    void LCD_DrawPacked(LCDPoint origin, int w, int h, const uint8_t *data, const uint32_t *pal);
 
     ///Legacy name, same as LCD_Present()
     void LCD_ShowActiveLayerOnly(void);

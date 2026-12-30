@@ -166,3 +166,12 @@ void *SDRH_calloc(size_t nbytes)
     }
     return ptr;
 }
+
+uint32_t SDRH_avail(void)
+{
+    uint32_t n = 0;
+    SDRH_Init();
+    for (uint32_t i = 0; i < SDRH_NBLOCKS; i++)
+        n += SDRH_descr[i] == 0;
+    return n * SDRH_BLKSIZE;
+}

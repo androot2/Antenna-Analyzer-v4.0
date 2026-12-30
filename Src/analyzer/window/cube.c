@@ -671,11 +671,42 @@ static const SND_Music_t s_fanfare = {{s_lead, s_harm, s_bass}, {NN(s_lead), NN(
 #define EXIT_W 96
 #define EXIT_H 40
 
+static void cube_start(void)
+{
+    s_orient = LCD_Get_Orientation() ? 1 : 0;
+    make_texture();
+    memset(s_m, 0, sizeof s_m);
+    s_m[0][0] = s_m[1][1] = s_m[2][2] = 1.f;
+    turn(0.45f, 0.6f); // start position: tilted to show three faces
+}
+
+float CUBE_Fps(uint32_t ms)
+{
+    cube_start();
+    s_th = 0; // no crawl; CUBE_Proc makes it again
+    LCD_FillAll(BG);
+    LCD_Present();
+    LCD_WaitForRedraw();
+    const uint32_t t0 = HAL_GetTick();
+    uint32_t n = 0, t;
+    do
+    {
+        turn(0.004f, 0.012f);
+        LCD_BeginFrame();
+        setup_cube();
+        draw_frame(LCD_BeginRaw(), 0); // waits until the previous frame is on the screen
+        LCD_EndRawNoCopy(0, 0, W - 1, H - 1);
+        LCD_EndFrame();
+        n++;
+        t = HAL_GetTick() - t0;
+    } while (t < ms);
+    return n * 1000.f / t;
+}
+
 void CUBE_Proc(void)
 {
     TOUCH_WaitRelease();
-    s_orient = LCD_Get_Orientation() ? 1 : 0;
-    make_texture();
+    cube_start();
 
     UI_Button_t bexit = {.x = EXIT_X, .y = EXIT_Y, .w = EXIT_W, .h = EXIT_H, .label = "EXIT", .flags = UI_F_CENTER};
     LCD_BeginFrame();
@@ -687,9 +718,6 @@ void CUBE_Proc(void)
     SND_MusicStart(&s_fanfare);
 
     float vx = 0.004f, vy = 0.012f; // spin about the screen x and y axes (rad per frame)
-    memset(s_m, 0, sizeof s_m);
-    s_m[0][0] = s_m[1][1] = s_m[2][2] = 1.f;
-    turn(0.45f, 0.6f); // start position: tilted to show three faces
     int last_x = -1, last_y = -1;
     uint32_t t_fps = HAL_GetTick(), frames = 0;
 

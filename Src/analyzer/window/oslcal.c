@@ -29,7 +29,8 @@ typedef enum
     STEP_TODO = 0,
     STEP_BUSY,
     STEP_DONE,
-    STEP_FAILED
+    STEP_FAILED,
+    STEP_REPEAT // stored, but older than the HW calibration
 } STEP_STATE_t;
 
 #define STEP_W (UI_W - 2 * UI_M)
@@ -141,6 +142,11 @@ static void draw_step(UI_Button_t *b, STEP_STATE_t st, int percent)
         txt = "Failed";
         c = UI_WARN;
     }
+    else if (st == STEP_REPEAT)
+    {
+        txt = "Repeat";
+        c = UI_WARN;
+    }
     b->style = (st == STEP_BUSY) ? UI_SELECTED : UI_NORMAL;
     b->flags = (b->flags & UI_F_SUBNEXT) | ((st == STEP_TODO) ? UI_F_CHEVRON : 0);
 
@@ -180,7 +186,16 @@ static void step_end(UI_Button_t *b, STEP_STATE_t st)
     TOUCH_WaitRelease(); // ignore what was touched during the measurement
 }
 
-static const UI_Button_t *s_cancel; // Cancel / Back of the window: stops a running scan
+static const UI_Button_t *s_cancel; // Cancel of the window: stops a running scan
+static int s_unsaved;               // a step was measured since the window was opened, not saved yet
+
+// Cancel tapped: 1 = leave the window
+static int cancel_ok(void)
+{
+    return !s_unsaved || WARNING_ASK("Calibration not saved", "The measured calibration will be lost.\n"
+                                                              "The previous one (if any) stays in use.\n\n"
+                                                              "Leave without saving?");
+}
 
 // Called by the scan functions in oslfile.c
 void progress_cb(uint32_t new_percent)
@@ -189,7 +204,7 @@ void progress_cb(uint32_t new_percent)
     if (s_step == 0)
         return;
     LCDPoint p;
-    if (s_cancel && TOUCH_Poll(&p) && UI_FindButton(s_cancel, 1, p) == 0)
+    if (s_cancel && TOUCH_Poll(&p) && UI_FindButton(s_cancel, 1, p) == 0 && cancel_ok())
         OSL_Abort();
     info_update();
     if ((int)new_percent == s_percent || new_percent > 100)
@@ -204,7 +219,7 @@ void S21progress_cb(uint32_t new_percent)
     progress_cb(new_percent);
 }
 
-// After a scan stopped by Cancel / Back
+// After a scan stopped by Cancel
 static void step_abort(void)
 {
     s_step = 0;
@@ -233,7 +248,9 @@ void OSL_CalWnd(void)
 
     static void (*const scan[3])(void (*)(uint32_t)) = {OSL_ScanShort, OSL_ScanLoad, OSL_ScanOpen};
     static const char *const names[3] = {"Short", "Load", "Open"};
-    STEP_STATE_t st[3] = {STEP_TODO, STEP_TODO, STEP_TODO};
+    // Stored calibration: fits the settings, and made after the last HW calibration?
+    const STEP_STATE_t st0 = !OSL_IsSelectedValid() ? STEP_TODO : (OSL_NeedsRepeat() ? STEP_REPEAT : STEP_DONE);
+    STEP_STATE_t st[3] = {st0, st0, st0};
     char sub[3][24], title[32];
     UI_Button_t b[5];
 
@@ -255,12 +272,18 @@ void OSL_CalWnd(void)
     b[4].flags |= UI_F_OFF; // until all three are measured
 
     s_cancel = &b[3];
+    s_unsaved = 0;
     TOUCH_WaitRelease();
     UI_Begin(title);
     for (int i = 0; i < 3; i++)
         draw_step(&b[i], st[i], 0);
     UI_DrawButton(&b[3], 0);
-    hint(222, "Connect a standard, then tap its button. Save is available after all three.", UI_SUB);
+    if (st0 == STEP_DONE)
+        hint(222, "Calibration stored. To repeat it, measure all three standards again.", UI_GOOD);
+    else if (st0 == STEP_REPEAT)
+        hint(222, "The HW calibration is newer. Measure all three standards again.", UI_WARN);
+    else
+        hint(222, "Connect a standard, then tap its button. Save is available after all three.", UI_SUB);
     UI_End();
 
     for (;;)
@@ -268,6 +291,15 @@ void OSL_CalWnd(void)
         const int i = UI_HitTest(b, 5);
         if (i >= 0 && i < 3)
         {
+            if (st0 != STEP_TODO && !s_unsaved)
+            { // the scan overwrites the stored coefficients: all three are needed again
+                for (int k = 0; k < 3; k++)
+                {
+                    st[k] = STEP_TODO;
+                    draw_step(&b[k], STEP_TODO, 0);
+                }
+                hint(222, "Connect a standard, then tap its button. Save is available after all three.", UI_SUB);
+            }
             step_begin(&b[i]);
             scan[i](progress_cb);
             if (OSL_Aborted())
@@ -277,6 +309,7 @@ void OSL_CalWnd(void)
                 break;
             }
             st[i] = STEP_DONE;
+            s_unsaved = 1;
             step_end(&b[i], STEP_DONE);
             if (st[0] == STEP_DONE && st[1] == STEP_DONE && st[2] == STEP_DONE)
             {
@@ -287,7 +320,9 @@ void OSL_CalWnd(void)
         }
         else if (i == 3)
         {
-            if (st[0] || st[1] || st[2])
+            if (!cancel_ok())
+                continue;
+            if (s_unsaved)
                 OSL_Select(OSL_GetSelected()); //Reload OSL file
             break;
         }
@@ -310,25 +345,34 @@ void OSL_CalWnd(void)
 //==============================================================================
 void OSL_CalErrCorr(void)
 {
-    UI_Button_t b[2];
+    UI_Button_t b[3];
 
     b[0] = step_button(UI_TOP + 84, 66, "Start HW calibration", 0);
-    b[1] = UI_BarButton(0, "BACK", UI_NORMAL);
+    b[1] = UI_BarButton(0, "CANCEL", UI_NORMAL);
+    b[2] = UI_BarButton(1, "SAVE", UI_PRIMARY);
+    b[2].flags |= UI_F_OFF; // until measured
 
     s_cancel = &b[1];
+    s_unsaved = 0;
     TOUCH_WaitRelease();
     UI_Begin("HW calibration");
     UI_Card(UI_M, UI_TOP, STEP_W, 74, 0);
     UI_Text(FONT_FRAN, UI_M + 14, UI_TOP + 10, "Corrects the amplitude and phase errors of the hardware.", UI_SUB);
     UI_Text(FONT_FRAN, UI_M + 14, UI_TOP + 30, "1. Set the jumper to the HW calibration position", UI_TXT);
     UI_Text(FONT_FRAN, UI_M + 14, UI_TOP + 50, "2. Tap the button below", UI_TXT);
-    draw_step(&b[0], STEP_TODO, 0);
+    if (OSL_IsErrCorrLoaded())
+    { // the stored calibration fits the settings
+        draw_step(&b[0], STEP_DONE, 0);
+        hint(214, "Calibration stored. Tap the button to repeat it.", UI_GOOD);
+    }
+    else
+        draw_step(&b[0], STEP_TODO, 0);
     UI_DrawButton(&b[1], 0);
     UI_End();
 
     for (;;)
     {
-        const int i = UI_HitTest(b, 2);
+        const int i = UI_HitTest(b, 3);
         if (i == 0)
         {
             hint(214, "", UI_SUB);
@@ -337,15 +381,33 @@ void OSL_CalErrCorr(void)
             OSL_ScanErrCorr(progress_cb);
             b[0].label = "Start HW calibration";
             if (OSL_Aborted())
-            { // Back during the scan: the stored calibration was loaded again
+            { // Cancel during the scan: the stored calibration was loaded again
                 step_abort();
                 return;
             }
             step_end(&b[0], STEP_DONE);
-            hint(214, "Ready. Jumper back to normal, then calibrate OSL and L/C again.", UI_GOOD);
+            s_unsaved = 1;
+            b[0].flags |= UI_F_OFF; // a tap on "Done" must not start the scan again
+            b[2].flags &= ~UI_F_OFF;
+            UI_DrawButton(&b[2], 0);
+            hint(214, "Tap SAVE. Then set the jumper back and repeat OSL and L/C.", UI_GOOD);
         }
         else if (i == 1)
+        {
+            if (!cancel_ok())
+                continue;
+            if (s_unsaved)
+                OSL_LoadErrCorr(); // not saved: the stored calibration again
             return;
+        }
+        else if (i == 2)
+        {
+            hint(214, "Saving...", UI_ACC);
+            LCD_Present();
+            OSL_SaveErrCorr();
+            Sleep(500);
+            return;
+        }
         Sleep(0);
     }
 }
@@ -356,27 +418,37 @@ void OSL_CalErrCorr(void)
 //==============================================================================
 void OSL_CalTXCorr(void)
 {
-    int progress = 0; // 1: measured without attenuator, 2: both, saved
+    int progress = 0; // 1: measured without attenuator, 2: both
     char sub2[40];
-    UI_Button_t b[3];
+    UI_Button_t b[4];
 
     sprintf(sub2, "Insert the %d dB attenuator", (int)CFG_GetParam(CFG_PARAM_ATTENUATOR));
     b[0] = step_button(UI_TOP, 66, "1. Cable only", "Connect S1 and S2 with a coaxial cable");
     b[1] = step_button(UI_TOP + 76, 66, "2. With attenuator", sub2);
-    b[2] = UI_BarButton(0, "BACK", UI_NORMAL);
+    b[2] = UI_BarButton(0, "CANCEL", UI_NORMAL);
+    b[3] = UI_BarButton(1, "SAVE", UI_PRIMARY);
+    b[3].flags |= UI_F_OFF; // until step 1 is measured
+
+    if (!OSL_IsTXCorrLoaded())
+        OSL_LoadTXCorr();
+    const int stored = OSL_IsTXCorrLoaded(); // the stored calibration fits the settings
 
     s_cancel = &b[2];
+    s_unsaved = 0;
     TOUCH_WaitRelease();
     UI_Begin("S21 calibration");
-    draw_step(&b[0], STEP_TODO, 0);
-    draw_step(&b[1], STEP_TODO, 0);
+    draw_step(&b[0], stored ? STEP_DONE : STEP_TODO, 0);
+    draw_step(&b[1], OSL_HasTXAttenuator() ? STEP_DONE : STEP_TODO, 0);
     UI_DrawButton(&b[2], 0);
-    hint(214, "Connect S1 and S2 with a coaxial cable and tap step 1.", UI_SUB);
+    if (stored)
+        hint(214, "Calibration stored. To repeat it, start with step 1.", UI_GOOD);
+    else
+        hint(214, "Connect S1 and S2 with a coaxial cable and tap step 1.", UI_SUB);
     UI_End();
 
     for (;;)
     {
-        const int i = UI_HitTest(b, 3);
+        const int i = UI_HitTest(b, 4);
         if (i == 0)
         {
             progress = 0;
@@ -385,7 +457,7 @@ void OSL_CalTXCorr(void)
             step_begin(&b[0]);
             const int r = OSL_ScanTXCorr(S21progress_cb);
             if (r == -2)
-            { // Back during the scan
+            { // Cancel during the scan
                 step_abort();
                 return;
             }
@@ -397,33 +469,45 @@ void OSL_CalTXCorr(void)
             else
             {
                 progress = 1;
+                s_unsaved = 1;
                 step_end(&b[0], STEP_DONE);
-                hint(214, "Now insert the attenuator and tap step 2.", UI_ACC);
+                b[0].flags |= UI_F_OFF; // a tap on "Done" must not start the scan again
+                b[3].flags &= ~UI_F_OFF;
+                UI_DrawButton(&b[3], 0);
+                hint(214, "Insert the attenuator and tap step 2 (SAVE now: less accurate).", UI_ACC);
             }
         }
         else if (i == 1)
         {
             if (progress != 1)
             {
-                WARNING("Step 1 missing", "Run step 1 (cable only) first, then step 2.");
+                WARNING("Start with step 1", "Run step 1 (cable only) first, then step 2.");
                 continue;
             }
             hint(214, "", UI_SUB);
             step_begin(&b[1]);
             OSL_ScanTXAttenuator(S21progress_cb);
             if (OSL_Aborted())
-            { // Back during the scan: nothing saved
+            { // Cancel during the scan: nothing saved
                 step_abort();
                 return;
             }
             progress = 2;
             step_end(&b[1], STEP_DONE);
-            hint(214, "Calibration successful, data saved to file.", UI_GOOD);
+            b[1].flags |= UI_F_OFF;
+            hint(214, "Both steps measured. Tap SAVE to store the calibration.", UI_GOOD);
         }
         else if (i == 2)
         {
-            if (progress == 1)
-                SaveS21CorrToFile(); // save without attenuator values
+            if (cancel_ok())
+                return; // the S21 window loads the stored file again
+        }
+        else if (i == 3)
+        {
+            hint(214, "Saving...", UI_ACC);
+            LCD_Present();
+            SaveS21CorrToFile();
+            Sleep(500);
             return;
         }
         Sleep(10);

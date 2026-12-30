@@ -17,6 +17,7 @@ extern "C"
     void SDRH_free(void *ptr);
     void *SDRH_realloc(void *ptr, size_t nbytes);
     void *SDRH_calloc(size_t nbytes);
+    uint32_t SDRH_avail(void); // free bytes, in all blocks together
 
 #ifdef __cplusplus
 }

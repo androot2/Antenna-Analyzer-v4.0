@@ -135,6 +135,11 @@ void si5351_SetF2(uint32_t fhz)
     si5351_clock_enable(SI5351_CLK2, 1);
 }
 
+void si5351_Key(int on) // S2 (CLK2) on / off, the frequency stays set: CW
+{
+    si5351_clock_enable(SI5351_CLK2, on != 0);
+}
+
 void si5351_Off(void)
 {
     si5351_clock_enable(SI5351_CLK0, 0);

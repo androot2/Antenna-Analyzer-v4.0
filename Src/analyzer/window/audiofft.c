@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <math.h>
 #include "stm32f7xx_hal.h"
 #include "stm32746g_discovery_audio.h"
@@ -38,16 +39,16 @@ extern SAI_HandleTypeDef haudio_in_sai;
 //==============================================================================
 // Real SAI sample rate for I2S_AUDIOFREQ_16K, see sstv.c
 #define FS 15997.02f
-#define DMA_HW 49152u // DMA ring, halfwords (2 per sample frame): 1.5 s
+#define DMA_HW SPEC_DMA // 1.5 s
 
 #define NFFT 2048
-#define HOP 1024
+#define HOP 1024 // microphones
 #define NBIN (NFFT / 2)
-#define DF (FS / NFFT) // Hz per bin
+#define DF (s_fs / NFFT) // Hz per bin
 
 // Layout (landscape)
 #define BAR_H 38   // buttons
-#define SP_Y 38    // spectrum
+#define SP_Y SPEC_Y // spectrum
 #define SP_H 88
 #define AX_Y (SP_Y + SP_H) // frequency axis
 #define AX_H 16
@@ -59,7 +60,8 @@ extern SAI_HandleTypeDef haudio_in_sai;
 //                                 Buffers
 //==============================================================================
 // SDRAM is not cacheable (MPU), so the DMA buffer needs no cache maintenance.
-static uint16_t __attribute__((section(".user_sdram"), aligned(32))) s_dma[DMA_HW];
+uint16_t __attribute__((section(".user_sdram"), aligned(32))) SPEC_dma[DMA_HW];
+#define s_dma SPEC_dma
 static uint32_t __attribute__((section(".user_sdram"), aligned(32))) s_wf[WF_H][W];   // waterfall ring
 static uint32_t __attribute__((section(".user_sdram"), aligned(32))) s_spimg[SP_H][W]; // spectrum picture
 static float __attribute__((section(".user_sdram"), aligned(32))) s_in[NFFT];        // input ring
@@ -78,6 +80,10 @@ static int16_t s_c0[W], s_c1[W]; // bins of each column: [c0, c1), or c1 = -1: i
 static float s_cfrac[W];
 static uint32_t s_palette[256];
 
+static float s_fs = FS;       // sample rate
+static float s_spanHz;        // width of the screen, Hz
+static float s_rangeDb;       // height of the spectrum, dB
+static int s_hop = HOP;       // samples per spectrum
 static int s_pos;            // next sample in s_in
 static int s_hopcnt;
 static float s_hp_x, s_hp_y; // DC blocker
@@ -139,7 +145,7 @@ static void make_palette(void)
 // Which bins make each column
 static void make_columns(void)
 {
-    const float span = s_spans[s_span];
+    const float span = s_spanHz;
     for (int x = 0; x < W; x++)
     {
         float f0 = x * span / W, f1 = (x + 1) * span / W;
@@ -168,7 +174,7 @@ static void make_columns(void)
 
 static float col_freq(int x)
 {
-    return (x + 0.5f) * s_spans[s_span] / W;
+    return (x + 0.5f) * s_spanHz / W;
 }
 
 // Copy a picture (rows of W pixels) to the screen, row by row
@@ -261,7 +267,7 @@ static void do_fft(void)
     s_floor = 0.9f * s_floor + 0.1f * (lo - 6.0f);
 }
 
-static void process_sample(float x)
+static int process_sample(float x) // 1: a new spectrum
 {
     // DC blocker
     float y = x - s_hp_x + 0.995f * s_hp_y;
@@ -269,7 +275,7 @@ static void process_sample(float x)
     s_hp_y = y;
     s_in[s_pos] = y;
     s_pos = (s_pos + 1) & (NFFT - 1);
-    if (++s_hopcnt >= HOP)
+    if (++s_hopcnt >= s_hop)
     {
         s_hopcnt = 0;
         do_fft();
@@ -277,7 +283,7 @@ static void process_sample(float x)
         { // new waterfall line from the raw spectrum
             s_head = (s_head + 1) % WF_H;
             uint32_t *row = s_wf[s_head];
-            const float bottom = s_floor_shown, scale = 255.0f / s_ranges[s_range];
+            const float bottom = s_floor_shown, scale = 255.0f / s_rangeDb;
             for (int i = 0; i < W; i++)
             {
                 int c = (int)((s_col[i] - bottom) * scale);
@@ -286,7 +292,9 @@ static void process_sample(float x)
             if (s_lines < WF_H)
                 s_lines++;
         }
+        return 1;
     }
+    return 0;
 }
 
 //==============================================================================
@@ -294,7 +302,7 @@ static void process_sample(float x)
 //==============================================================================
 static int db_to_y(float db) // inside the spectrum picture
 {
-    float t = (db - s_floor_shown) / s_ranges[s_range];
+    float t = (db - s_floor_shown) / s_rangeDb;
     int y = SP_H - 1 - (int)(t * (SP_H - 1));
     return y < 0 ? 0 : (y > SP_H - 1 ? SP_H - 1 : y);
 }
@@ -311,7 +319,7 @@ static void draw_spectrum(void)
         for (int x = 0; x < W; x++)
             s_spimg[y][x] = bg;
     // grid: every 10 dB, and the frequency ticks
-    for (float d = ceilf(s_floor_shown / 10.0f) * 10.0f; d < s_floor_shown + s_ranges[s_range]; d += 10.0f)
+    for (float d = ceilf(s_floor_shown / 10.0f) * 10.0f; d < s_floor_shown + s_rangeDb; d += 10.0f)
     {
         int y = db_to_y(d);
         for (int x = 0; x < W; x++)
@@ -348,7 +356,7 @@ static void draw_spectrum(void)
 
     // dB labels
     char s[12];
-    for (float d = ceilf(s_floor_shown / 20.0f) * 20.0f; d < s_floor_shown + s_ranges[s_range] - 5.0f; d += 20.0f)
+    for (float d = ceilf(s_floor_shown / 20.0f) * 20.0f; d < s_floor_shown + s_rangeDb - 5.0f; d += 20.0f)
     {
         int y = SP_Y + db_to_y(d) - 15;
         if (y < SP_Y || db_to_y(d) > SP_H - 12)
@@ -471,11 +479,12 @@ static int start_audio(void)
     return SND_MicStart(s_dma, DMA_HW);
 }
 
-void AUDIOFFT_Proc(void)
+void SPEC_Start(float fs, float span, float range, int hop)
 {
-    UI_Button_t b[B_COUNT];
-
-    TOUCH_WaitRelease();
+    s_rangeDb = range;
+    s_fs = fs;
+    s_spanHz = span;
+    s_hop = hop;
     s_orient = LCD_Get_Orientation() ? 1 : 0;
     arm_rfft_fast_init_f32(&s_fft, NFFT);
     for (int i = 0; i < NFFT; i++)
@@ -495,6 +504,66 @@ void AUDIOFFT_Proc(void)
     s_cursor = -1;
     s_floor = s_floor_shown = -100.0f;
     reset_input();
+}
+
+void SPEC_Reset(void)
+{
+    reset_input();
+}
+
+uint32_t SPEC_DmaPos(void)
+{
+    return dma_write_pos();
+}
+
+int SPEC_Sample(float x)
+{
+    return process_sample(x);
+}
+
+void SPEC_Draw(void)
+{
+    draw_spectrum();
+    draw_waterfall();
+}
+
+void SPEC_Shift(int px)
+{
+    if (px == 0)
+        return;
+    const int n = abs(px) < W ? abs(px) : W; // columns without data
+    for (int r = 0; r < WF_H; r++)
+    {
+        uint32_t *row = s_wf[r];
+        memmove(px > 0 ? row : row + n, px > 0 ? row + n : row, (W - n) * sizeof(uint32_t));
+        for (int x = 0; x < n; x++)
+            row[px > 0 ? W - 1 - x : x] = s_palette[0];
+    }
+    for (int x = 0; x < W; x++)
+        s_avg[x] = s_peak[x] = -200.0f;
+}
+
+float SPEC_Level(float f0, float f1)
+{
+    int b0 = (int)(f0 / DF), b1 = (int)(f1 / DF);
+    float v = -200.0f;
+    for (int b = b0 < 1 ? 1 : b0; b <= b1 && b < NBIN; b++)
+        if (s_db[b] > v)
+            v = s_db[b];
+    return v;
+}
+
+float SPEC_Floor(void)
+{
+    return s_floor + 6.0f; // the scale starts 6 dB below it
+}
+
+void AUDIOFFT_Proc(void)
+{
+    UI_Button_t b[B_COUNT];
+
+    TOUCH_WaitRelease();
+    SPEC_Start(FS, s_spans[s_span], s_ranges[s_range], HOP);
     draw_screen(b);
 
     if (!start_audio())
@@ -589,13 +658,17 @@ void AUDIOFFT_Proc(void)
                     else if (i == B_SPAN)
                     {
                         s_span = (s_span + 1) % 4;
+                        s_spanHz = s_spans[s_span];
                         s_cursor = -1;
                         make_columns();
                         for (int x = 0; x < W; x++)
                             s_avg[x] = -200.0f;
                     }
                     else if (i == B_RANGE)
+                    {
                         s_range = (s_range + 1) % 3;
+                        s_rangeDb = s_ranges[s_range];
+                    }
                     else if (i == B_AVG)
                         s_avg_on = !s_avg_on;
                     else if (i == B_PEAK)

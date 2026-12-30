@@ -10,5 +10,6 @@
 /// SSTV Robot36 receive window. Listens to the board microphones, decodes
 /// Robot36 pictures and shows them; returns to the caller on Exit.
 void SSTV_Proc(void);
+void SSTV_Tx(void);
 
 #endif

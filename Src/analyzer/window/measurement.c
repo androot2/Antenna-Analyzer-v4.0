@@ -385,16 +385,15 @@ static void MEASUREMENT_SmithMatch(void)
 }
 
 static uint32_t fxkHz; //Scan range start frequency, in kHz
-static BANDSPAN pBs1;
 
 static void MEASUREMENT_SetFreq(void)
 {
     //    TOUCH_WaitRelease(); WK
     fx = CFG_GetParam(CFG_PARAM_MEAS_F);
     fxkHz = fx / 1000;
-    if (PanFreqWindow(&fxkHz, &pBs1, false))
+    if (PanFreqWindow(&fxkHz, NULL, false))
     {
-        //Span or frequency has been changed
+        //Frequency has been changed
         CFG_SetParam(CFG_PARAM_MEAS_F, fxkHz * 1000);
     }
     // uint32_t val = NumKeypad(CFG_GetParam(CFG_PARAM_MEAS_F)/1000, BAND_FMIN/1000, CFG_GetParam(CFG_PARAM_BAND_FMAX)/1000, "Set measurement frequency, kHz");

@@ -116,7 +116,12 @@ class Emu:
                 k[3]-=1; s.u.mem_write(p,b'\1'); s.u.mem_write(p+2,struct.pack('<H',k[1])); s.u.mem_write(p+12,struct.pack('<H',k[2])); return 0
     def img(s):
         a=s.var('s_front') if s.var('s_copyPending',f='<B') else s.var('s_back')
-        d=bytes(s.u.mem_read(a,W*H*4)); o=bytearray(W*H*3); o[0::3]=d[2::4]; o[1::3]=d[1::4]; o[2::3]=d[0::4]; return bytes(o)
+        d=bytes(s.u.mem_read(a,W*H*4)); o=bytearray(W*H*3); o[0::3]=d[2::4]; o[1::3]=d[1::4]; o[2::3]=d[0::4]
+        if d[3::4].count(255)!=W*H:                # not opaque: invisible on the device, magenta here
+            print('NOT OPAQUE',W*H-d[3::4].count(255),'pixels')
+            for i,a in enumerate(d[3::4]):
+                if a!=255: o[3*i:3*i+3]=b'\xff\0\xff'
+        return bytes(o)
     def shot(s,name): s.shots.append((name,s.img()))
     shots=[]
     def call(s,name,args=(),script=(),tmo=120,quiet=False):

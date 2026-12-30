@@ -15,6 +15,9 @@ extern "C"
     /// caller cancels the failed operation and the window keeps working.
     void WARNING(const char *title, const char *text);
 
+    /// Question popup with YES and NO (highlighted). Restores the screen, returns 1 for YES.
+    int WARNING_ASK(const char *title, const char *text);
+
     /// Error that makes the current window unusable: full screen message with
     /// a Home button. Returns when Home is tapped; the caller must then return
     /// to the main menu (the main menu redraws itself).

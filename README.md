@@ -1,13 +1,19 @@
 <p align="center"><img src="screens/logo1.png" alt="ANDROOT v4.0 - IQ" width="720"></p>
 
-# Antenna Analyzer v4.0 - rewritten fork of the EU1KY antenna analyzer firmware
+# Antenna Analyzer v4.1 - rewritten fork of the EU1KY antenna analyzer firmware
 
 This repository is a fork of [EU1KY/Analyzer_EU1KY_CEC_AKF](https://github.com/EU1KY/Analyzer_EU1KY_CEC_AKF)
 (firmware AKF-1.04 by EU1KY, DH1AKF and KD8CEC) for the STM32F746G-Discovery board. Most of the code
 was reworked; the original README follows below.
 Claude and I pushed this project almost to its hardware limits. If you find a bug, just let me know. 
 
-<p align="center"><img src="screens/main_screen.png" alt="Main menu" width="480"></p>
+60 functions on three menu pages. The main page is in the middle; slide a finger to see the others:
+
+<p align="center"><img src="screens/manual/main_menu.png" alt="Main menu, middle page: antennas and cables" width="480"></p>
+<p align="center">
+<img src="screens/manual/main_menu3.png" alt="Left page: workshop" width="400">
+<img src="screens/manual/main_menu2.png" alt="Right page: receiving, sending, device" width="400">
+</p>
 
 **How to use it: [User manual](MANUAL.md)**
 
@@ -49,6 +55,28 @@ SWR of several antennas at up to five stored frequencies, and a smooth tuning ba
 <img src="screens/tune_svr.png" alt="Tune SWR" width="400">
 </p>
 
+## Antennas and cables
+
+Report of all amateur bands, dipole trimming in centimetres, impedance at the feedpoint without the cable, unun/balun test,
+stub matching, traps, antenna pattern, comparison of two antennas, band noise, NCDXF beacons. For cables: length and faults
+(TDR), loss, velocity factor, impedance, stub cutting.
+
+## Workshop
+
+Filters, amplifiers, attenuators, chokes, cores, crystal selection, RF and audio generators, signal level, frequency meter,
+harmonics, an audio scope, ten calculators (antennas, LC filters, coils, magnetic loop, QTH locator ...) and a self test.
+
+<p align="center">
+<img src="screens/manual/p2_filter.png" alt="Filter" width="400">
+<img src="screens/manual/p3_calc.png" alt="Calculators" width="400">
+</p>
+
+## SDR receiver
+
+AM, USB, LSB, CW and narrow FM in the headphones, with a waterfall, from the same hardware.
+
+<p align="center"><img src="screens/manual/sdr_rx.png" alt="SDR receiver" width="480"></p>
+
 ## L/C meter and quartz crystals
 
 The L/C meter detects a coil or a capacitor by itself (AUTO / L / C) and keeps its probe calibration in a side panel.
@@ -73,7 +101,7 @@ and keys for Tetris.
 
 ## Audio and digital modes
 
-Audio FFT with a waterfall from the built-in microphones, SSTV Robot36 receive, a Morse (CW) decoder, WSPR / FT8 / JT65.
+Audio FFT with a waterfall from the built-in microphones, SSTV receive (Robot, Martin, Scottie, PD, SC2-180, Pasokon), a Morse (CW) decoder, RTTY, PSK31, APRS and DTMF decoders, WSPR / FT8 / JT65, SSTV and RTTY sending, a CW beacon and trainer, an audio generator.
 
 <p align="center">
 <img src="screens/audio.png" alt="DSP: audio FFT and waterfall" width="400">

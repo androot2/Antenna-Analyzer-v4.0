@@ -551,6 +551,9 @@ void freq(void)
     {
         f1 = nf;
         span = nspan;
+        CFG_SetParam(CFG_PARAM_FIND_F, f1);
+        CFG_SetParam(CFG_PARAM_FIND_SPAN, BSVALUES[span]);
+        CFG_Flush();
     }
     SetUpperLower(); // the same range rule as One band and Spectrum
     AreaSelected = 1;
@@ -1216,6 +1219,12 @@ void SPECTR_FindFreq(void)
         f1 = 3500;
     else
         f1 = 3700;
+    if (CFG_GetParam(CFG_PARAM_FIND_F))
+    { // the last range
+        f1 = CFG_GetParam(CFG_PARAM_FIND_F);
+        span = SpanFromKhz(CFG_GetParam(CFG_PARAM_FIND_SPAN), BS200);
+        SetUpperLower();
+    }
     GEN_Init(); // fOsc, fLO off
     SetColours();
 Repaint:

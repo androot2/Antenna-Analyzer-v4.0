@@ -9,7 +9,7 @@ for y in ELFFile(open(ELF,'rb')).get_section_by_name('.symtab').iter_symbols():
     t=y['st_info']['type']
     if t=='STT_FILE': cur=y.name; continue
     if cur and cur.endswith('audiofft.c') and y['st_info']['bind']=='STB_LOCAL' and t in('STT_FUNC','STT_OBJECT'): e.sym[y.name]=y['st_value']; e.size[y.name]=y['st_size']
-DMA=49152; base=e.sym['s_dma']; st={'fr':0,'ph':[0.0,0.0,0.0]}
+DMA=49152; base=e.sym['SPEC_dma']; st={'fr':0,'ph':[0.0,0.0,0.0]}
 # test signal: 1000 Hz at -20 dBFS on L, 2500 Hz at -40 dBFS on both, a sweep 300..7000 Hz at -30 dBFS, noise -70 dBFS
 def sample(n):
     t=n/FS; p=st['ph']

@@ -94,7 +94,7 @@ e.var('nazwa'), e.sym['f'], e.r32(addr)   # odczyt zmiennych i pamięci
 | `t47.py` | RF GEN: dotknięcie +1k raz, przytrzymanie powtarza |
 | `t48.py` | menu 2 sweepu, snapshoty, Quartz |
 | `sim.py`, `tune.py`, `tune2.py`, `grid.py`, `sm.py`, `cmp.py`, `cmp2.py`, `single.py`, `after.py` | model dekodera Morse'a w numpy i strojenie jego parametrów |
-| `t49.py` | span sweepu: f/3, zapamiętanie, okna innych funkcji nie ruszają sweepu, auto span i klawisze pasm, `SpanNear`/`SpanCover` |
+| `t49.py` | span sweepu: f/3, zapamiętanie, okna innych funkcji nie ruszają sweepu, auto span i klawisze pasm, `SpanNear`/`SpanCover`, okno bez spanu |
 | `t50.py [0\|1]` | TUNE SWR: cieniowany pasek, płynne dojście do wartości, obie orientacje |
 | `t51.py` | kalibracja OSL: model mostka z błędami e00/e11/tracking, SHORT/LOAD/OPEN, `OSL_CorrectZ` w punktach siatki, między nimi i przy 150 MHz (błąd < 0,5%); nagłówek pliku (KCAL v2: band, siatka, punkty); stary format używany z radą; inny FMIN odrzucany z komunikatem „Now … / plik …”; wyższy FMAX przyjmowany; przy starcie jeden komunikat HW + OSL |
 | `t52.py` | pliki z karty: PNG większy niż bufor nie jest czytany (SHOW i logo), błąd odczytu zamyka plik, mały obraz wyśrodkowany, zbyt duży (piksele) daje ostrzeżenie; `CFG_Init` ogranicza Band FMIN/FMAX |
@@ -109,12 +109,24 @@ e.var('nazwa'), e.sym['f'], e.r32(addr)   # odczyt zmiennych i pamięci
 | `t63.py` | SNAP w sweepie: klawiatura nazwy pliku zawiesza ramkę `Save_Snap` (`s_frameLock` 0 w pętli klawiatury, 1 przy `LCD_Pop`); wcześniej każda litera pokazywała się o klawisz później; dotyk wykresu przy FAST nie wyłącza pomiaru, SNAP wstrzymuje FAST i go wznawia; krótkie stuknięcia (2 odczyty) w trakcie FAST działają; MENU i dotyk wykresu nie przerywają skanu |
 | `t66.py` | Galeria ikonek przycisków (`IconFor` w `ui.c`): wszystkie napisy z ikonką, przycisk wyróżniony, za wąski przycisk → sam napis; wciśnięcie `UI_PressRect` (gradient, primary, wąski) i sprawdzenie, że drugie wciśnięcie przywraca obraz bit w bit (`restored True`); `o/t66.png` i powiększenie lewej/prawej połowy `o/t66z.png` (`X1` w skrypcie) |
 | `t67.py` | Sweep: ukryta strefa `Frequency()` (góra wykresu) nie łapie tapów obok M1, w szczelinie M1/M2 ani nad prawą kolumną; tap w górę wykresu nadal ją otwiera. Wciśnięty wygląd (odwrócony gradient) w chwili kliknięcia: FAST po zatrzymaniu, LOG i EXIT w trakcie skanu. `RESULT OK 7/7` |
+| `t68.py` | Okna kalibracji HW, OSL i S21: SAVE dopiero po pomiarze i tylko on zapisuje, tap w „Done” (HW, S21) nie powtarza skanu, CANCEL z niezapisanym wynikiem pyta (także w trakcie skanu), zapisana kalibracja jest od wejścia jako „Done”, a OSL starsza niż HW jako „Repeat”. Argument `HW`, `OSL` albo `S21` uruchamia jedno okno. |
+| `t69.py` | Menu główne: tap w każdy z 60 kafelków otwiera właściwą funkcję; strony: kafelki idą za palcem, po puszczeniu dojeżdżają albo wracają, tap (także drżący) otwiera funkcję, pasek stoi w miejscu. Argument `1` = ekran obrócony o 180°. |
+| `t70.py` | COMPARE w sweepie (MENU, 4. przycisk): komunikat bez pamięci, krzywa M1 porównana z modelem przy tym samym i dwa razy większym spanie, wszystkie typy wykresu na zrzutach, wyłączenie. `RESULT OK` |
+| `t71.py` | SDR RX na syntetycznych sygnałach z kodeka: ton i tłumienie drugiej wstęgi, obraz po interpolacji, strojenie dotykiem i przyciskiem. Argument `AM` (domyślnie, ok. 30 s, pełny wodospad), `USB`, `LSB`, `CW`, `FM` (ton 1 kHz, dewiacja 2,5 kHz, w szumie, odstrojony o 1,5 kHz), `NOISE` (sam szum: blokada FM ma milczeć, SQ 0 przepuszcza, SQ 1 znów milczy) albo `RING` (pierścień wyjściowy w `sound.c`). |
+| `t72.py` | 19 nowszych funkcji pomiarowych (`page2.c`, rama w `wframe.c`) na modelach o znanym wyniku: `report dipole feed unun log loss z0 vf cut match filter amp coil core xtal level freq harm gen`, oraz `entry` (wpisywanie liczb) `sd` (zapis logu, pełna karta), `range` i `one` (okno częstotliwości ze spanem i bez), `reset` (dźwięk przycisku nie wchodzi do pomiaru). Jedna funkcja na uruchomienie, można puszczać równolegle. `RESULT OK` |
+| `t73.py` | FIND SIGNAL: zakres z FREQ trafia do konfiguracji i wraca przy następnym uruchomieniu. `RESULT OK` |
+| `t74.py TRYB [novis] [slow] [full]` | SSTV: obraz wzorcowy nadany w danym trybie (`r36 m1 s1 pd120 …`, `bad` = nieznany VIS) porównany z odebranym; `novis` bez kodu VIS, `slow` zegar nadawcy o 0,2% inny. `RESULT OK` |
+| `t75.py FUNKCJA` | 20 funkcji dodanych jako trzecia strona (`page3.c`, `calc.c`, SSTV TX) na sygnałach o znanym wyniku: `rtty psk aprs dtmf scope agen cw „cw audio” rttytx „rttytx audio” train ncdxf noise pattern ab info trap ferrite att self „self rot” calc` oraz `sstvtx TRYB` (nadany obraz odbiera dekoder SSTV). `RESULT OK` |
 | `t65.py` | Wygląd sweepu: górny pasek, siatka, kursor z rombem, prawa kolumna M1–M3 ‹ Z− › Z+, ikonki dolnych przycisków; wszystkie typy, LOG², menu 2; `python t65.py day` dla trybu dziennego (tylko zrzuty `o/t65.png`, `o/t65d.png`) |
 | `t64.py` | Okno Snapshots: bez daty (`NoDate`) kolumny daty i godziny nie są rysowane (wcześniej niezainicjowany bufor = dziwne znaki); pasek tytułu, „Page N”; ekran główny: data kompilacji obok wersji, pomarańczowy zegar tylko z RTC albo po ustawieniu na urządzeniu (`s_clockSet`) |
 | `manual.py` | Obrazki do `MANUAL.md` → `screens/manual/*.png`: modele anteny, kabla, filtra; część bierze z testów (`TESTS` w skrypcie). Bez argumentów wszystko (6 procesów, ok. 80 s), albo wybrane grupy: `python manual.py sweep tdr t59` |
 | `chk.js`, `page.js` | sprawdzenie składni JS strony www (Nashorn `jjs`) |
 
 ## Kafelki menu (`../icon/`)
+`tiles.py` (Pillow) rysuje 20 nowszych kafelków, przepisuje 20 starszych z istniejącego `tiles.h` i zapisuje wszystkie do `Src/analyzer/lcd/bitmaps/tiles.h`. Kolejność na ekranie ustala tabela `s_tiles` w `mainwnd.c`, nie skrypt.
+
+**Historyczne** (działały na dawnym `mainimg.h`):
+
 Skrypty Pillow, którymi dorysowano kafelki FLIP i CUBE w `mainimg.h`. Uruchamia się je w katalogu `tools/icon`:
 1. `ext.py` wyciąga `mainimg.bmp` (8 bit, paleta) z `Src/analyzer/lcd/bitmaps/mainimg.h`.
 2. `cal.py` i `cal2.py` dopasowują położenie i krój napisów do istniejących kafelków.

@@ -165,6 +165,11 @@ SRC :=   Src/analyzer/config/config.c \
         Src/analyzer/window/tetris.c \
         Src/analyzer/window/cube.c \
         Src/analyzer/window/audiofft.c \
+        Src/analyzer/window/sdr.c \
+        Src/analyzer/window/page2.c \
+        Src/analyzer/window/page3.c \
+        Src/analyzer/window/calc.c \
+        Src/analyzer/window/wframe.c \
         Src/analyzer/window/measurelcr.c \
         Src/analyzer/adc/stm32_ub_adc3_single.c \
         Src/analyzer/adc/stm32_ub_system.c \

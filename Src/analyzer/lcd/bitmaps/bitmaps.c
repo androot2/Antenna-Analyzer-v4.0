@@ -6,5 +6,6 @@
  */
 
 //#include "example_bmp.h"
+#include "bitmaps.h"
 #include "logo.h"
-#include "mainimg.h"
+#include "tiles.h"

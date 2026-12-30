@@ -29,6 +29,7 @@ static uint8_t CurPos;
 static uint32_t _f1; // in Hz
 static BANDSPAN _bs;
 static bool update_allowed = false;
+static bool noSpan;   // the caller uses only the frequency
 static bool autoSpan; // the span follows the frequency (about f/3) until << >> or a band key
 
 // Numeric keys at the left, span and band keys at the right, steps below
@@ -65,6 +66,8 @@ static const int stepkhz[8] = {-10000, -1000, -100, -10, 10, 100, 1000, 10000};
 
 static bool IsValidRange(void)
 {
+    if (noSpan)
+        return _f1 >= BAND_FMIN && _f1 <= CFG_GetParam(CFG_PARAM_BAND_FMAX);
     return SpanFits(_f1, _bs);
 }
 
@@ -125,6 +128,11 @@ static void Show_F(void)
     }
     UI_Text(FONT_FRANBIG, x + 6, 5, "MHz", UI_SUB);
 
+    if (noSpan)
+    {
+        LCD_EndFrame();
+        return;
+    }
     // Span
     UI_Card(BANDKEYX(1) + 10, NUMKEYY(0), BANDKEYX(5) - BANDKEYX(1) - 24, NUMKEYH, 0);
     if (CFG_GetParam(CFG_PARAM_PAN_CENTER_F))
@@ -258,6 +266,12 @@ static void BandHitCb(int n)
 {
     autoSpan = false; // the span follows the band
     uint32_t fk = bandStart[n];
+    if (noSpan)
+    {
+        _f1 = fk * 1000;
+        Show_F();
+        return;
+    }
     const unsigned long f2 = GetUpper(bandIdx[n]);
     if (f2 <= CFG_GetParam(CFG_PARAM_BAND_FMAX) && f2 / 1000 > fk)
     { // whole band on the screen
@@ -275,13 +289,14 @@ static void BandHitCb(int n)
 
 bool PanFreqWindow(uint32_t *pFkhz, BANDSPAN *pBs, bool autoSpanOn)
 {
-    autoSpan = autoSpanOn;
+    noSpan = pBs == NULL;
+    autoSpan = autoSpanOn && !noSpan;
     LCD_Push(); //Store current LCD bitmap
     PanrqExit = 0;
     rqDel = 0; // WK
     CurPos = 3;
     _f1 = (*pFkhz) * 1000;
-    _bs = (*pBs < BS_COUNT) ? *pBs : BS1000M;
+    _bs = noSpan ? BS2 : (*pBs < BS_COUNT) ? *pBs : BS1000M;
     update_allowed = false;
     bool isUpdated = false;
 
@@ -291,11 +306,19 @@ bool PanFreqWindow(uint32_t *pFkhz, BANDSPAN *pBs, bool autoSpanOn)
     for (int i = 0; i < 12; i++)
         k[P_NUM + i] = (UI_Button_t){.x = NUMKEYX(i % 3), .y = NUMKEYY(i / 3), .w = NUMKEYW, .h = NUMKEYH, .label = numtxt[i], .flags = UI_F_CENTER};
     for (int i = 0; i < 18; i++)
-        k[P_BAND + i] = (UI_Button_t){.x = BANDKEYX(i % 6), .y = BANDKEYY(i / 6), .w = BANDKEYW, .h = BANDKEYH, .label = bandtxt[i], .flags = UI_F_CENTER};
+        k[P_BAND + i] = (UI_Button_t){.x = BANDKEYX(i % 6), .y = BANDKEYY(i / 6), .w = BANDKEYW, .h = BANDKEYH, .label = bandtxt[i], .flags = UI_F_CENTER | UI_F_SMALL};
+    if (noSpan) // the band keys take the row of the span
+        for (int i = 0; i < 18; i++)
+        {
+            k[P_BAND + i].y = NUMKEYY(0) + (i / 6) * 60;
+            k[P_BAND + i].h = NUMKEYY(3) + NUMKEYH - NUMKEYY(0) - 2 * 60;
+        }
     for (int i = 0; i < 8; i++)
         k[P_STEP + i] = (UI_Button_t){.x = UI_M + i * (STEPKEYW + 4), .y = 230, .w = STEPKEYW, .h = STEPKEYH, .label = steptxt[i], .flags = UI_F_CENTER | UI_F_SMALL, .repeat = 60};
     k[P_SPREV] = (UI_Button_t){.x = BANDKEYX(0), .y = NUMKEYY(0), .w = 54, .h = NUMKEYH, .label = "<<", .flags = UI_F_CENTER, .repeat = 120};
     k[P_SNEXT] = (UI_Button_t){.x = BANDKEYX(5) - 9, .y = NUMKEYY(0), .w = 54, .h = NUMKEYH, .label = ">>", .flags = UI_F_CENTER, .repeat = 120};
+    if (noSpan)
+        k[P_SPREV].flags = k[P_SNEXT].flags = UI_F_OFF;
 
     TOUCH_WaitRelease();
     UI_Begin("");
@@ -337,10 +360,11 @@ bool PanFreqWindow(uint32_t *pFkhz, BANDSPAN *pBs, bool autoSpanOn)
         }
         if (PanrqExit)
         {
-            if (update_allowed && ((_f1 != (*pFkhz) * 1000) || (_bs != *pBs)))
+            if (update_allowed && ((_f1 != (*pFkhz) * 1000) || (!noSpan && _bs != *pBs)))
             {
                 *pFkhz = _f1 / 1000;
-                *pBs = _bs;
+                if (!noSpan)
+                    *pBs = _bs;
 
                 // the caller stores what it needs (sweep, generator, ... have their own settings)
                 isUpdated = true;

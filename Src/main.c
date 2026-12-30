@@ -436,6 +436,37 @@ static void warn_wait_tap(const UI_Button_t *b, int x1, int y1, int x2, int y2)
         Sleep(10);
 }
 
+static void warn_box(const char *title, const char *text)
+{
+    UI_Box(24, 36, 432, 200, UI_BG, UI_ACC, 2);
+    UI_Text(FONT_FRANBIG, 44, 46, title, UI_WARN);
+    warn_text(44, 92, UI_TXT, text);
+}
+
+int WARNING_ASK(const char *title, const char *text)
+{
+    if (LCD_IsOff())
+        LCD_BacklightOn();
+    uint8_t *saved = LCD_Push(); // NULL if the stack is full: no restore then
+
+    const UI_Button_t b[2] = {{.x = 70, .y = 182, .w = 140, .h = 44, .label = "YES", .flags = UI_F_CENTER},
+                              {.x = 270, .y = 182, .w = 140, .h = 44, .label = "NO", .style = UI_PRIMARY, .flags = UI_F_CENTER}};
+    warn_box(title, text);
+    UI_DrawButtons(b, 2);
+    LCD_Present();
+
+    TOUCH_WaitRelease();
+    int i;
+    while ((i = UI_HitTest(b, 2)) < 0)
+        Sleep(20);
+    TOUCH_WaitRelease();
+
+    if (saved)
+        LCD_Pop();
+    LCD_Present();
+    return i == 0;
+}
+
 void WARNING(const char *title, const char *text)
 {
     if (LCD_IsOff())
@@ -443,9 +474,7 @@ void WARNING(const char *title, const char *text)
     uint8_t *saved = LCD_Push(); // NULL if the stack is full: no restore then
 
     const UI_Button_t ok = {.x = 170, .y = 182, .w = 140, .h = 44, .label = "OK", .style = UI_PRIMARY, .flags = UI_F_CENTER};
-    UI_Box(24, 36, 432, 200, UI_BG, UI_ACC, 2);
-    UI_Text(FONT_FRANBIG, 44, 46, title, UI_WARN);
-    warn_text(44, 92, UI_TXT, text);
+    warn_box(title, text);
     UI_DrawButton(&ok, 0);
     LCD_Present();
 

@@ -310,6 +310,7 @@ static int viewHeld;   // a scan ended with the finger of a view tap still down:
 void Switch_Menu(void);
 void Store(void);
 void DiagType(void);
+static void Btn3(void);
 
 static float complex values[WWIDTH + 1];
 static int drawEnd = WWIDTH; // last valid column (less only during the first scan)
@@ -321,6 +322,10 @@ uint32_t RXPHeader[5][5] = {};
 // Memory slots M1..M3 (one malloc'ed block while the screen is active)
 static float complex *savedValues[3];
 static int isMLoaded[3];
+static int s_cmp;                          // COMPARE: 0 off, 1..3 = memory drawn under the measured curve
+static float complex s_cmpZ[WWIDTH + 1];   // that memory at the frequencies of the present columns, NAN outside of its range
+#define CMP_COLOR ((ColourSelection == 1) ? LCD_RGB(0, 90, 200) : LCD_RGB(90, 200, 255))
+#define CMP_COLOR_X ((ColourSelection == 1) ? LCD_RGB(170, 0, 170) : LCD_RGB(240, 130, 230))
 
 static int isMeasured = 0;
 static uint32_t cursorPos;
@@ -428,6 +433,40 @@ static uint32_t FStart(void)
 static uint32_t DeltaF(void)
 {
     return (BSVALUES[span] * 1000u) / WWIDTH;
+}
+
+// Memory n (1..3) at the columns of the present sweep -> s_cmpZ. Returns the number of columns in its range
+static int CmpFill(int n)
+{
+    const uint32_t mf = RXPHeader[n][1], ms = RXPHeader[n][2]; // f1 Hz, span kHz (0: old file)
+    const int ok = isMLoaded[n - 1] && ms != 0;
+    const float half = CFG_GetParam(CFG_PARAM_PAN_CENTER_F) ? 500.f * (float)ms : 0.f; // same rule as FStart()
+    const float d0 = (float)((int32_t)(FStart() - mf)) + half;                          // Hz from the start of the memory
+    const float k = ok ? (float)WWIDTH / (1000.f * (float)ms) : 0.f;
+    int cnt = 0;
+    for (int i = 0; i <= WWIDTH; i++)
+    {
+        const float p = (d0 + (float)i * (float)DeltaF()) * k;
+        if (!ok || !(p >= -0.01f) || p > WWIDTH + 0.01f)
+        {
+            s_cmpZ[i] = NAN;
+            continue;
+        }
+        const int j = ClampInt(p, 0, WWIDTH - 1);
+        const float t = p - (float)j;
+        const float complex a = OSL_GFromZ(savedValues[n - 1][j], 50.f), b = OSL_GFromZ(savedValues[n - 1][j + 1], 50.f);
+        s_cmpZ[i] = OSL_ZFromG(a + (b - a) * t, 50.f);
+        cnt++;
+    }
+    return cnt;
+}
+
+// The memory as a line: y[i] in px, INT16_MIN where there is no data
+static void CmpLine(const int16_t *y, LCDColor c)
+{
+    for (int i = 1; i <= WWIDTH; i++)
+        if (y[i - 1] != INT16_MIN && y[i] != INT16_MIN)
+            LCD_Line(LCD_MakePoint(X0 + i - 1, y[i - 1]), LCD_MakePoint(X0 + i, y[i]), c);
 }
 
 static int ScanStep(void)
@@ -739,6 +778,22 @@ static void DrawTopBar(void)
         snprintf(buf, sizeof buf, "%.1f %c j%.1f", crealf(rx), cimagf(rx) < 0 ? '-' : '+', fabsf(cimagf(rx)));
         x = BarText(x + 12, buf, UI_TXT);
 
+        if (s_cmp)
+        { // the memory at the cursor and how much the measured value is above it
+            snprintf(buf, sizeof buf, "M%d ", s_cmp);
+            x = BarText(x + 12, buf, CMP_COLOR);
+            const float ms = DSP_CalcVSWR(s_cmpZ[cursorPos]);
+            if (isnan(crealf(s_cmpZ[cursorPos])))
+                snprintf(buf, sizeof buf, "---");
+            else if ((grType == GRAPH_S11) && (CFG_GetParam(CFG_PARAM_S11_SHOW) == 1))
+                snprintf(buf, sizeof buf, "%.1f (%+.1f)", S11Calc(ms), S11Calc(swr) - S11Calc(ms));
+            else
+                snprintf(buf, sizeof buf, "%.2f (%+.2f)", ms, swr - ms);
+            BarText(x, buf, UI_TXT);
+            BarBatteryAt(450, 3, UI_BAR);
+            return;
+        }
+
         // MCL (matched cable loss) and Q, each only if it fits left of the battery
         const float ga = cabsf(OSL_GFromZ(rx, (float)r0)); // |G|
         float q = 0.f;
@@ -999,7 +1054,7 @@ static int ViewTap(void)
         else if (b == 2)
             Store();
         else
-            DiagType();
+            Btn3();
     }
     else if (b < 0 && pt.y >= 60 && pt.y < 190 && pt.x > 60 && pt.x < 400)
     {
@@ -1183,7 +1238,7 @@ static int ScanRX(int selector, int (*poll)(int i))
             absX = fabsf(newX);
             if ((sel == 0) && (newX >= 0) && (oldX < 0)) // serial frequency of a quartz
             {
-                Fs = freq1;
+                Fs = freq1 - (uint32_t)((float)deltaF * newX / (newX - oldX)); // X = 0 between the points
                 Rs = crealf(rx);
                 sel = 1;
             }
@@ -1228,6 +1283,14 @@ static void DrawVSWR(void)
         return;
 
     UpdateSmooth();
+
+    if (s_cmp)
+    {
+        int16_t y[WWIDTH + 1];
+        for (int i = 0; i <= WWIDTH; i++)
+            y[i] = isnan(crealf(s_cmpZ[i])) ? INT16_MIN : (int16_t)WY(swrCurveOffset(DSP_CalcVSWR(s_cmpZ[i])));
+        CmpLine(y, CMP_COLOR);
+    }
 
     float minSwr = INFINITY;
     int minIdx = 0, lastOff = 0;
@@ -1306,6 +1369,9 @@ static void DrawS11(void)
         if (s11v[i] < minS11)
             minS11 = s11v[i];
     }
+    for (int i = 0; s_cmp && i <= WWIDTH; i++)
+        if (!isnan(crealf(s_cmpZ[i])))
+            minS11 = fminf(minS11, S11Calc(DSP_CalcVSWR(s_cmpZ[i])));
     if (minS11 < -60.f)
         minS11 = -60.f;
     if (minS11 > -1.f)
@@ -1334,6 +1400,14 @@ static void DrawS11(void)
         snprintf(buf, sizeof buf, "%.*f", nfrac, (double)labelValue);
         YLabel(buf, WY(yofs), AXIS_LABEL);
         LCD_HLine(LCD_MakePoint(X0 + 1, WY(yofs)), WWIDTH - 1, GRID_MAJOR);
+    }
+
+    if (s_cmp)
+    {
+        int16_t y[WWIDTH + 1];
+        for (int i = 0; i <= WWIDTH; i++)
+            y[i] = isnan(crealf(s_cmpZ[i])) ? INT16_MIN : (int16_t)(Y0 + (int)((WHEIGHT / graphmin) * ClampF(S11Calc(DSP_CalcVSWR(s_cmpZ[i])), graphmin, 0.f)));
+        CmpLine(y, CMP_COLOR);
     }
 
     int lasty = 0, maxY = 0, maxJ = 0;
@@ -1416,6 +1490,16 @@ static void DrawRX(int SelQu, int SelEqu)
         if (im > maxI)
             maxI = im;
     }
+    const int cmp = s_cmp && !SelQu && !SelEqu; // with the SWR only the SWR of the memory is drawn
+    for (int i = 0; cmp && i <= WWIDTH; i++)
+    {
+        if (isnan(crealf(s_cmpZ[i])))
+            continue;
+        minR = fminf(minR, crealf(s_cmpZ[i]));
+        maxR = fmaxf(maxR, crealf(s_cmpZ[i]));
+        minI = fminf(minI, cimagf(s_cmpZ[i]));
+        maxI = fmaxf(maxI, cimagf(s_cmpZ[i]));
+    }
     minR = fmaxf(minR, -LIMIT_R);
     maxR = fminf(maxR, LIMIT_R);
     minI = fmaxf(minI, -limitX);
@@ -1461,6 +1545,19 @@ static void DrawRX(int SelQu, int SelEqu)
             LCD_HLine(LCD_MakePoint(rxx0, WY(AxisYRaw(&ar, 0.f))), WWIDTH, axisColor);
         else
             LCD_HLine(LCD_MakePoint(rxx0, WY(yofs)), WWIDTH, axisColor);
+    }
+
+    if (cmp)
+    {
+        int16_t yr[WWIDTH + 1], yx[WWIDTH + 1];
+        for (int i = 0; i <= WWIDTH; i++)
+        {
+            const int none = isnan(crealf(s_cmpZ[i]));
+            yr[i] = none ? INT16_MIN : (int16_t)WY(AxisY(&ar, ClampF(crealf(s_cmpZ[i]), -LIMIT_R, LIMIT_R)));
+            yx[i] = none ? INT16_MIN : (int16_t)WY(AxisY(&ax, ClampF(cimagf(s_cmpZ[i]), -limitX, limitX)));
+        }
+        CmpLine(yr, CMP_COLOR);
+        CmpLine(yx, CMP_COLOR_X);
     }
 
     // R graph (raw and smoothed)
@@ -1529,6 +1626,10 @@ static void DrawSmith(void)
 
     SMITH_DrawLabels(TextColor, BackGrColor, SMITH_R10 | SMITH_R25 | SMITH_R50 | SMITH_R100 | SMITH_R200 | SMITH_R500 | SMITH_J10 | SMITH_J25 | SMITH_J50 | SMITH_J100 | SMITH_J200 | SMITH_J500);
 
+    for (int i = 0, k = 0; s_cmp && i <= WWIDTH; i++)
+        if (!isnan(crealf(s_cmpZ[i])))
+            SMITH_DrawG(k++, OSL_GFromZ(s_cmpZ[i], r0f), CMP_COLOR);
+
     // Draw measured data
     if (isMeasured)
     {
@@ -1550,6 +1651,8 @@ static void RedrawWindow(void)
     isSaved = 0;
     axisColor = (ColourSelection == 1) ? WGRIDCOLOR_DAY : WGRIDCOLOR;
     curveOk = 0;
+    if (s_cmp)
+        CmpFill(s_cmp); // the range may have changed since the last frame
 
     LCD_BeginFrame(); // drawn in the hidden buffer, never shown half finished
     LCD_FillAll(BackGrColor);
@@ -1995,6 +2098,35 @@ void DiagType(void) // Button 3 (central), or a tap on the graph
     redrawRequired = 1; // RedrawWindow() renders on the hidden layer
 }
 
+// COMPARE (menu 2): the next memory that has data in the present range, after the last one off
+static void Compare(void)
+{
+    int any = 0;
+    for (int n = s_cmp + 1; n <= 3; n++)
+    {
+        any |= isMLoaded[n - 1];
+        if (CmpFill(n) > 1)
+        {
+            s_cmp = n;
+            redrawRequired = 1;
+            return;
+        }
+    }
+    if (s_cmp == 0) // never silent: the reason is shown
+        DrawFootMsg(any ? "M1-M3: other frequency range" : "No memory: use STORE first", UI_WARN);
+    s_cmp = 0;
+    redrawRequired = 1;
+}
+
+// Button 3: TYPE (menu 1) or COMPARE (menu 2; the type changes with a tap on the graph)
+static void Btn3(void)
+{
+    if (Switch == 0)
+        DiagType();
+    else
+        Compare();
+}
+
 void Save_Snap(void) // Button 4
 {
     if (!isMeasured || isSaved)
@@ -2065,6 +2197,11 @@ void DrawFootText(void)
     UI_DrawButtons(cur, 2);
 
     static const char *const run[3] = {"STOP", "FAST", "FINE"};
+    static const char *const cmp[4] = {"COMPARE", "vs M1", "vs M2", "vs M3"};
+    tb_PANVSWR[3].icon = Switch == 0 ? UI_IcoWave : NULL; // COMPARE needs the whole width
+    UI_SetLabel(&tb_PANVSWR[3], Switch == 0 ? "TYPE" : cmp[s_cmp]);
+    if (Switch != 0 && s_cmp)
+        UI_Frame(FB_X(3), FB_Y, FB_W + 1, FB_H + 1, CMP_COLOR);
     tb_PANVSWR[4].icon = Switch == 0 ? UI_IcoFreq : UI_IcoSnap;
     UI_SetLabel(&tb_PANVSWR[4], Switch == 0 ? "FREQ" : "SNAP");
     UI_SetLabel(&tb_PANVSWR[5], run[autofast % 3]);
@@ -2091,7 +2228,7 @@ static UI_Button_t tb_PANVSWR[PV_NBTN] = {
     RC_BTN(82, "M3"),
 };
 static void (*const pv_act[PV_NBTN])(void) = {
-    SWR_Exit0, Switch_Menu, Store, DiagType, Btn4, Btn5, ZoomMinus, ZoomPlus, Mem1, Mem2, Mem3};
+    SWR_Exit0, Switch_Menu, Store, Btn3, Btn4, Btn5, ZoomMinus, ZoomPlus, Mem1, Mem2, Mem3};
 
 //==============================================================================
 //                         Panoramic scan: main procedure
@@ -2113,6 +2250,7 @@ void PANVSWR2_Proc(void)
     ManualCursor = 0;
     cursorPos = (CFG_GetParam(CFG_PARAM_PAN_CENTER_F) == 1) ? (WWIDTH / 2) : 0;
     Switch = 0; // menu 1
+    s_cmp = 0;
     holdScale = 0;
     memMode = MEMMODE_LOAD;
     f1 = CFG_GetParam(CFG_PARAM_PAN_F1);
@@ -2198,7 +2336,7 @@ void PANVSWR2_Proc(void)
                 OneBeep(1);
                 touchLatched = 1;
             }
-            else if ((pt.y > 205) && (pt.y < 235) && (pt.x >= X0))
+            else if ((pt.y > 205) && (pt.y < 235) && (pt.x >= X0) && (pt.x < RC_X)) // not Z+
             { // Set Cursor: follows the finger
                 OneBeep(1);
                 do
@@ -2259,6 +2397,7 @@ void PANVSWR2_Proc(void)
         GEN_SetMeasurementFreq(0);
         genRunning = 0;
     }
+    s_cmp = 0; // the quartz graph uses the same drawing
     SaveBkups(); // span changed by ZOOM is kept for the next time
     Sleep(100);
     for (int n = 0; n < 3; n++)
@@ -2440,7 +2579,7 @@ static void QuGraph(void)
     TOUCH_WaitRelease();
 }
 
-void Quartz_proc(void)
+static void QuButtons(void)
 {
     s_qb[QB_EXIT] = UI_BarButton(0, "EXIT", UI_NORMAL);
     s_qb[QB_ACT] = UI_BarButton(1, "CAL", UI_PRIMARY);
@@ -2448,6 +2587,27 @@ void Quartz_proc(void)
     s_qb[QB_ACT].w += 50;
     s_qb[QB_FREQ] = (UI_Button_t){.x = UI_W - UI_M - 96, .y = UI_TOP + 6, .w = 86, .h = 32, .label = "FREQ", .flags = UI_F_CENTER};
     s_qb[QB_GRAPH] = (UI_Button_t){.x = UI_W - UI_M - 190, .y = UI_TOP + 6, .w = 86, .h = 32, .label = "GRAPH", .flags = UI_F_CENTER};
+}
+
+int Quartz_One(uint32_t *fs, float *rs, float *q)
+{
+    QuButtons();
+    s_quExit = 0;
+    QuMeasure();
+    isMeasured = 0; // values[] hold the quartz scan
+    if (s_quExit)
+        return -1;
+    if (!s_quRes || !Fs)
+        return 0;
+    *fs = Fs;
+    *rs = Rs;
+    *q = s_quQ;
+    return 1;
+}
+
+void Quartz_proc(void)
+{
+    QuButtons();
     s_quCal = s_quRes = s_quExit = 0;
     s_quWhat = "";
     SetColours();
@@ -2461,8 +2621,7 @@ void Quartz_proc(void)
         if (b == QB_FREQ)
         {
             fxkHzs = CFG_GetParam(CFG_PARAM_MEAS_F) / 1000;
-            BANDSPAN bs = BS1000;
-            if (PanFreqWindow(&fxkHzs, &bs, false))
+            if (PanFreqWindow(&fxkHzs, NULL, false))
             {
                 CFG_SetParam(CFG_PARAM_MEAS_F, fxkHzs * 1000);
                 CFG_Flush();

@@ -1,6 +1,6 @@
 # EU1KY Antenna Analyzer: user manual
 
-For firmware **ANDROOT v4.03** on the STM32F746G-Discovery board. How the firmware works inside is described in
+For firmware **ANDROOT v4.1** on the STM32F746G-Discovery board. How the firmware works inside is described in
 [DOCUMENTATION.md](DOCUMENTATION.md).
 
 The screenshots are drawn by the real firmware running in the PC emulator, with calculated loads (a 20 m dipole, a cable,
@@ -15,11 +15,11 @@ a filter, a crystal), so your numbers will differ. The SSTV and web view picture
 5. [Configuration: appearance, battery, clock](#5-configuration-appearance-battery-clock)
 6. [Parameters: every setting](#6-parameters-every-setting)
 7. [Calibration](#7-calibration)
-8. [Antenna measurements](#8-antenna-measurements): FREQ SWEEP, SINGLE FREQ, TUNE SWR, MULTI SWR
-9. [Cables, filters and parts](#9-cables-filters-and-parts): S21-GAIN, TDR, QUARTZ, L/C METER
-10. [Signals](#10-signals): FIND SIGNAL, RF GEN, WSPR/FT8
-11. [Audio tools](#11-audio-tools): SSTV, MORSE, DSP
-12. [Files, PC and the rest](#12-files-pc-and-the-rest): SNAPSHOT, USB, web view, serial port, games
+8. [Antenna measurements](#8-antenna-measurements): FREQ SWEEP, SINGLE FREQ, TUNE SWR, MULTI SWR, ANT REPORT, DIPOLE TRIM, FEEDPOINT Z, UNUN/BALUN, TIME LOG
+9. [Cables, filters and parts](#9-cables-filters-and-parts): S21-GAIN, TDR, QUARTZ, L/C METER, CABLE LOSS, CABLE Z0, CABLE Vf, STUB CUT, STUB MATCH, FILTER, AMP GAIN, COIL/CHOKE, CORE, XTAL SORT, TRAP, FERRITE, ATTENUATOR, CALCULATOR
+10. [Signals](#10-signals): FIND SIGNAL, SDR RX, RF LEVEL, FREQ METER, HARMONICS, RF GEN, SWEEP GEN, WSPR/FT8, NCDXF, BAND NOISE, ANT PATTERN, A/B TEST, BAND INFO, CW BEACON, RTTY TX
+11. [Audio tools](#11-audio-tools): SSTV, MORSE, DSP, SSTV TX, RTTY RX, PSK31 RX, APRS RX, DTMF, SCOPE, AUDIO GEN, CW TRAINER
+12. [Files, PC and the rest](#12-files-pc-and-the-rest): SNAPSHOT, USB, web view, serial port, games, SELF TEST
 13. [Troubleshooting](#13-troubleshooting)
 
 ---
@@ -52,8 +52,11 @@ and cannot save anything.
 
 ### Main menu
 
+The menu has three pages and starts with the middle one: **slide a finger left** for the right page, **slide it right** for the left page. The dots at the top show which page is open.
+The middle page is for antennas and cables:
+
 <p align="center">
-<img src="screens/manual/main_menu.png" alt="Main menu" width="480">
+<img src="screens/manual/main_menu.png" alt="Main menu, middle page" width="480">
 </p>
 
 | Tile | Purpose |
@@ -62,19 +65,77 @@ and cannot save anything.
 | SINGLE FREQ | All values at one frequency, and a matching network |
 | MULTI SWR | SWR at five frequencies at the same time |
 | TUNE SWR | Large SWR bar with sound, for tuning an antenna or a tuner |
-| FIND SIGNAL | Finds the strongest signal on the input |
-| S21-GAIN | Transmission through a filter, cable or amplifier |
+| ANT REPORT | Lowest SWR and bandwidth on every amateur band |
+| DIPOLE TRIM | How much wire to cut or add |
+| FEEDPOINT Z | Impedance at the antenna, without the cable |
+| UNUN/BALUN | Ratio and range of a transformer |
+| STUB MATCH | Matching with a piece of cable |
+| TIME LOG | SWR, R, X or level against time |
 | TDR MODE | Cable length, distance to a fault, impedance along the cable |
-| QUARTZ DATA | Parameters of a quartz crystal |
+| CABLE LOSS, CABLE Vf, CABLE Z0 | Loss, velocity factor and impedance of a cable |
+| STUB CUT | Cutting a cable to 1/4 or 1/2 wave |
+| TRAP | Resonance, L, C and Q of an antenna trap |
+| ANT PATTERN, A/B TEST | Pattern of an antenna, comparing two antennas |
+| BAND NOISE | Noise on every amateur band |
+| NCDXF | Which beacons of the world are heard |
+
+The left page is the workshop: parts, filters, signals and tools:
+
+<p align="center">
+<img src="screens/manual/main_menu3.png" alt="Main menu, left page" width="480">
+</p>
+
+| Tile | Purpose |
+|---|---|
 | L/C METER | Inductance and capacitance |
-| WSPR FT8 JT65 | Beacon transmitter for digital modes |
-| SSTV, MORSE, DSP | Picture receiver, CW decoder and audio spectrum, all from the built-in microphones |
+| COIL/CHOKE | A coil against frequency, self resonance |
+| CORE | AL of a core and the number of turns |
+| FERRITE | Permeability of an unknown core, closest mix |
+| QUARTZ DATA | Parameters of a quartz crystal |
+| XTAL SORT | Selecting crystals for a filter |
+| FILTER | Automatic description of a filter |
+| S21-GAIN | Transmission through a filter, cable or amplifier |
+| AMP GAIN | Gain of an amplifier and whether it saturates |
+| ATTENUATOR | Attenuation over a range, closest usual value |
 | RF GEN | Signal generator |
+| SWEEP GEN | Swept generator |
+| RF LEVEL, FREQ METER, HARMONICS | Level, frequency and harmonics of a signal |
+| AUDIO GEN | Tones, two-tone signal and noise in the headphones |
+| SCOPE | Waveform of a sound, frequency and distortion |
+| BAND INFO | Common frequencies of a band and the SWR there |
+| CALCULATOR | Ten calculators for radio amateurs |
+| SELF TEST | Checks the analyzer itself |
+
+The right page is for receiving, sending and the device itself:
+
+<p align="center">
+<img src="screens/manual/main_menu2.png" alt="Main menu, right page" width="480">
+</p>
+
+| Tile | Purpose |
+|---|---|
+| SDR RX | Simple receiver with a waterfall |
+| FIND SIGNAL | Finds the strongest signal on the input |
+| DSP | Audio spectrum and waterfall, from the built-in microphones |
+| DTMF, APRS RX, MORSE, RTTY RX, PSK31 RX | Decoders, from the built-in microphones |
+| SSTV | Picture receiver, from the built-in microphones |
+| CW TRAINER | Learning Morse code by ear |
+| SSTV TX | Sends a picture as sound |
+| CW BEACON | Sends a text in Morse code, on S2 or as sound |
+| RTTY TX | Sends a text as RTTY, on S2 or as sound |
+| WSPR FT8 JT65 | Beacon transmitter for digital modes |
 | SNAPSHOT | Browse and delete saved screens |
 | USB HS READER | The SD card as a USB disk |
 | TETRIS, 3D CUBE | For fun |
 | FLIP SCREEN | Turns the picture and the touch by 180° and remembers it |
 | CONFIG | Appearance, parameters, calibration, battery and clock |
+
+Many of the measuring windows (ANT REPORT, CABLE LOSS, FILTER, RF LEVEL and so on) work alike: tap a **field** under the title to change it (a number, or the next choice; a frequency opens the [Frequency window](#frequency-window)), start with the orange button at the top right, tap a **graph** to read its values there. **EXIT** also stops a running scan.
+Frequencies and ranges are stored on the SD card. The other fields keep their values until the power is switched off.
+
+<p align="center">
+<img src="screens/manual/number_entry.png" alt="Number entry" width="480">
+</p>
 
 Bottom bar, from the left: firmware version and build date (or the web address, when the [web view](#web-view) is on),
 the clock in orange (when it is set), battery voltage and charge.
@@ -100,13 +161,20 @@ It opens with every **FREQ** button.
 | `<` `>` | Move the cursor between digits |
 | `−10 M` … `+10 M` | Change the frequency by this step; hold to repeat |
 | `2km` … `23cm` | Amateur band: sets its start and the smallest span that covers it |
-| `<<` `>>` | Narrower / wider span, 2 kHz to 1 GHz |
+| `<<` `>>` | Narrower / wider span, 2 kHz to 1 GHz (only where a span is used) |
 | OK / CANCEL | Accept / keep the old values |
 
 - `+ 2 MHz` means the graph starts at the entered frequency. `+/- 1 MHz` means the entered frequency is in the middle.
   You choose this with [Sweep center](#measure).
+- The **Range** fields (UNUN/BALUN, CABLE LOSS, CABLE Z0, FILTER, AMP GAIN, COIL/CHOKE, SWEEP GEN) are set with this span too.
 - In FREQ SWEEP the span follows the frequency (about one third of it) until you set it with `<<`, `>>` or a band key.
 - A frequency in red is outside the range of the analyzer.
+
+Functions that use only one frequency (SINGLE FREQ, QUARTZ, RF GEN, SDR RX, DIPOLE TRIM, RF LEVEL and others) show the window without the span, and a band key sets the start of the band:
+
+<p align="center">
+<img src="screens/manual/frequency_only.png" alt="Frequency window without a span" width="480">
+</p>
 
 ### File name window
 
@@ -228,7 +296,7 @@ One picture shows R and X together:
 
 ## 5. Configuration: appearance, battery, clock
 
-Tile **CONFIG** in the main menu.
+Tile **CONFIG** on the right page of the main menu (slide a finger left).
 
 <p align="center">
 <img src="screens/manual/settings.png" alt="Configuration menu" width="480">
@@ -404,6 +472,10 @@ Repeat OSL also after a new HW calibration and when you change the cable. Let th
 At start-up the analyzer compares the calibration files with the settings. "**Calibration does not match**" lists what differs and what to repeat.
 It checks only the frequency range and steps. It **does not notice** a changed PGA gain, bridge resistor, cable or standard value, so remember those yourself.
 
+In the HW, OSL and S21 windows a green **Done** on entry means that a stored calibration exists and fits the current band limits. To repeat it, tap the button.
+A red **Repeat** in the OSL window means that the HW calibration was made later: measure and save this OSL file again. Each OSL file is marked separately.
+**CANCEL** asks for confirmation when something was measured but not saved.
+
 ### Oscillator test
 
 <p align="center">
@@ -423,9 +495,12 @@ and then takes a safe value below that. It starts by itself; nothing has to be c
 </p>
 
 1. Set the **jumper on the board** to the HW calibration position.
-2. Tap **Start HW calibration** and wait for 100 %.
-3. Put the jumper **back to the measuring position**.
-4. Repeat the OSL and L/C calibrations.
+2. Tap **Start HW calibration** and wait for **Done**.
+3. Tap **SAVE**, which appears after the scan. Without it nothing is stored.
+4. Put the jumper **back to the measuring position**.
+5. Repeat the OSL and L/C calibrations.
+
+**CANCEL** stops at any time and restores the previous calibration.
 
 ### OSL calibration
 
@@ -468,8 +543,10 @@ no spread can be calculated.
 
 1. Connect S1 and S2 directly with your coaxial cable and tap **1. Cable only**. This sets the 0 dB line.
 2. Insert the attenuator chosen in Parameters (Attenuator for S21) and tap **2. With attenuator**. This sets the dB scale.
+3. Tap **SAVE**. Without it nothing is stored. It appears already after the first step: saved without the attenuator point, the calibration is less accurate.
 
-After the second step the result is saved. BACK after the first step saves it without the attenuator point, which is less accurate.
+**CANCEL** stops at any time and keeps the previous calibration.
+
 "No signal" means the cable is missing or broken.
 
 ### Sampling signal level
@@ -511,11 +588,12 @@ The main screen for antennas. It starts measuring at once and repeats all the ti
 | Button | What it does |
 |---|---|
 | **EXIT** | Back to the main menu; the frequency and span are remembered |
-| **MENU** | Switches between two button sets (LOG and FREQ ↔ LOAD/STORE and SNAP) |
+| **MENU** | Switches between two button sets (LOG, TYPE and FREQ ↔ LOAD/STORE, COMPARE and SNAP) |
 | **LOG / LOG²** | SWR scale: LOG goes up to 30, LOG² up to 20 with the low values stretched |
 | **TYPE** | Next graph type. A tap in the middle of the graph does the same. |
 | **FREQ** | [Frequency window](#frequency-window). A tap at the top of the graph does the same. |
 | **LOAD / STORE** | *(second set)* Chooses what M1–M3 do. It also stops the scan. |
+| **COMPARE** | *(second set)* Draws a stored curve (blue) under the measured one: M1 → M2 → M3 → off. See [below](#comparing-with-a-memory). |
 | **SNAP** | *(second set)* Saves the picture and the data (`.s1p`) |
 | **STOP / FAST / FINE** | Current mode; tap for the next one. **FAST** measures every n-th point and calculates the rest. **FINE** measures every point. **STOP** holds the graph. |
 
@@ -530,11 +608,22 @@ The main screen for antennas. It starts measuring at once and repeats all the ti
 You can also drag the cursor along the bottom of the graph.
 
 <p align="center">
-<img src="screens/manual/sweep_menu2.png" alt="Second button set: LOAD and SNAP" width="400">
+<img src="screens/manual/sweep_menu2.png" alt="Second button set: LOAD, COMPARE and SNAP" width="400">
 <img src="screens/manual/sweep_log2.png" alt="LOG² scale" width="400">
 </p>
 
-The memories are useful for comparison: store a curve, change the antenna, then load the old one.
+#### Comparing with a memory
+
+<p align="center">
+<img src="screens/manual/sweep_compare.png" alt="COMPARE: the stored curve in blue" width="480">
+</p>
+
+1. **MENU**, **LOAD** (it changes to **STORE**), **M1**: the present curve is stored and the scan stops.
+2. Tap **STOP** to get **FAST** again.
+3. **COMPARE**: the button shows **vs M1** and the stored curve appears in blue. Now change the antenna.
+
+The top bar shows the stored value at the cursor and the difference: `M1 1.25 (-0.15)` means that the SWR was 1.25 and is now 0.15 lower.
+The span may be changed; the blue curve is drawn only where the memory has data. A tap in the middle of the graph changes the graph type.
 
 **Graph types**
 
@@ -625,6 +714,50 @@ Each row shows the frequency and half of its bandwidth, SWR (green below 2, ambe
 | **PREV / NEXT** | Previous / next antenna: there are five sets of five frequencies |
 | **ANT 1** | Back to the first set |
 | **SNAP, EXIT** | Save the screen, leave |
+
+### ANT REPORT
+
+<p align="center">
+<img src="screens/manual/p2_report.png" alt="ANT REPORT" width="480">
+</p>
+
+Connect the antenna and touch **SCAN**. Every amateur band is measured, with half a band more on both sides. The table shows the lowest SWR inside the band, its frequency, and the range with SWR below 2.
+`<` and `>` mean that the range goes on outside of the measured part.
+
+### DIPOLE TRIM
+
+<p align="center">
+<img src="screens/manual/p2_dipole.png" alt="DIPOLE TRIM" width="480">
+</p>
+
+Enter the **target** frequency and the **present length** of the wire (both arms together), then **MEASURE**. The window finds the resonance (lowest SWR) and tells how much to cut or add on each arm.
+Cut in small steps and measure again. For a multiband antenna the lowest SWR within −30 % / +40 % of the target is taken.
+
+### FEEDPOINT Z
+
+<p align="center">
+<img src="screens/manual/p2_feed.png" alt="FEEDPOINT Z" width="480">
+</p>
+
+Impedance at the antenna, measured through the cable. Enter frequency, cable length, Vf and the loss in dB per 100 m at 100 MHz (from the data sheet, or from [CABLE LOSS](#cable-loss-and-cable-z0)). The cable is assumed to have the system impedance (R0, normally 50 Ω).
+"Impossible" means that the entered loss or length does not fit. The length must be exact: 1 % of a wavelength already turns the result by 7°.
+
+### UNUN/BALUN
+
+<p align="center">
+<img src="screens/manual/p2_unun.png" alt="UNUN/BALUN" width="480">
+</p>
+
+Connect a resistor to the output of the transformer (e.g. 450 Ω for 9:1), its input to S1, enter the resistor and the range, **SCAN**. Shown: the ratio (resistor to measured impedance), SWR, and the range with SWR below 2. Touch the graph for another frequency.
+
+### TIME LOG
+
+<p align="center">
+<img src="screens/manual/p2_log.png" alt="TIME LOG" width="480">
+</p>
+
+SWR, R, X or the signal level at one frequency against time: a warming balun, wind, rain. **Every** is the interval in seconds; the graph holds the last 201 values.
+With **SD card** ON each value is also added to `timelog.csv` in the `aa` folder (seconds; MHz; quantity; value). Changing a value stops the log.
 
 ---
 
@@ -753,6 +886,146 @@ quickly with frequency, the coil is close to its own resonance.
 **Probe calibration** (CONFIG): choose the probe file with `−` `+` (A–Z), connect and tap **SHORT**, **LOAD** and **OPEN**, then **APPLY** to save.
 It uses the same standard values as OSL. **HW cal** and **Probe cal** must both show OK.
 
+### CABLE LOSS and CABLE Z0
+
+<p align="center">
+<img src="screens/manual/p2_loss.png" alt="CABLE LOSS and CABLE Z0" width="480">
+</p>
+
+Both need the same two scans, with the cable alone on S1:
+
+1. far end **open**, touch **OPEN**;
+2. far end **shorted**, touch **SHORT**.
+
+CABLE LOSS shows the one-way loss in dB, and in dB per 100 m for the entered length. CABLE Z0 shows the characteristic impedance. The scans stay in memory, so the other window shows its result at once; **OPEN** starts again.
+Touch the graph for another frequency. Short cables with a loss below about 0.2 dB cannot be measured well.
+
+<p align="center">
+<img src="screens/manual/p2_z0.png" alt="Cable Z0" width="480">
+</p>
+
+### CABLE Vf
+
+<p align="center">
+<img src="screens/manual/p2_vf.png" alt="CABLE Vf" width="480">
+</p>
+
+Enter the exact length of the cable, leave its far end open (or shorted), **MEASURE**. The result is the velocity factor. **USE FOR TDR** stores it, rounded to 1 %, as the Vf of the [TDR](#tdr).
+
+### STUB CUT
+
+<p align="center">
+<img src="screens/manual/p2_cut.png" alt="STUB CUT" width="480">
+</p>
+
+Cutting a quarter-wave or half-wave piece of cable, live. Choose the frequency, the kind of stub, whether its far end is **OPEN** or **SHORT**, and Vf. The display tells how much to cut.
+Start less than a quarter wave too long, because lengths that differ by half a wave look the same. A wrong Vf changes only the lengths in cm, not the point where **READY** appears.
+
+### STUB MATCH
+
+<p align="center">
+<img src="screens/manual/p2_match.png" alt="STUB MATCH" width="480">
+</p>
+
+Matching with a piece of cable instead of a tuner. Measure the antenna right at its feed point. Each row is one solution: go that **distance** from the antenna along a 50 Ω cable and connect there, in parallel, *one* of the two stubs: open or shorted.
+
+### FILTER
+
+<p align="center">
+<img src="screens/manual/p2_filter.png" alt="FILTER" width="480">
+</p>
+
+Filter between S2 and S1, then **SCAN**. The window recognises band-pass, low-pass and high-pass filters and shows the loss, the −3 dB points, the ripple in the middle of the pass band and the slope: the ratio of the 30 dB and 3 dB widths, or the −30 dB point.
+Choose a range not much wider than the filter: the scan has 201 points. Needs the [S21 calibration](#s21-calibration).
+
+### AMP GAIN
+
+<p align="center">
+<img src="screens/manual/p2_amp.png" alt="AMP GAIN" width="480">
+</p>
+
+1. S2 through an attenuator to S1, touch **REF**.
+2. Put the amplifier in front of the attenuator, touch **MEASURE**.
+
+**Without enough attenuation the amplifier can damage the input: keep S1 below 0 dBm.** If the attenuator is used only in step 2, enter its value; if it is there in both steps, enter 0.
+The line *Drive* gives the gain at the four levels of S2, in the middle of the range. When it falls with the level, the amplifier saturates (or the attenuator is too small: *Input overloaded*).
+
+### COIL/CHOKE
+
+<p align="center">
+<img src="screens/manual/p2_coil.png" alt="COIL/CHOKE" width="480">
+</p>
+
+Coil between the contacts of S1, **SCAN**. The graph is the impedance (logarithmic); touch it to read |Z|, R, X, L and Q at that frequency. The self resonance is marked in text. Above a few kΩ the values are only a guide.
+
+### CORE
+
+<p align="center">
+<img src="screens/manual/p2_core.png" alt="CORE" width="480">
+</p>
+
+Wind some turns (10 or more) on an unknown core and connect the coil to S1. Enter the test frequency, the number of turns and the inductance you want. Shown: AL of the core and the number of turns to wind.
+Use a test frequency near the working one, because the permeability changes with frequency.
+
+### XTAL SORT
+
+<p align="center">
+<img src="screens/manual/p2_xtal.png" alt="XTAL SORT" width="480">
+</p>
+
+Selecting crystals for a ladder filter. Enter the marked frequency, insert a crystal, **MEASURE**; repeat for up to 16. The best **set** (the smallest spread of the series frequency) is green. Give each crystal a moment to cool after touching it.
+For a correct Q run CAL in the [QUARTZ](#quartz) window first.
+
+### TRAP
+
+<p align="center">
+<img src="screens/manual/p3_trap.png" alt="TRAP" width="480">
+</p>
+
+Trap of an antenna alone between the contacts of **S1**, short leads, **SCAN**. Shows its resonance, L, C and Q. The loss resistance Rp above 5 kOhm is only rough.
+
+### FERRITE
+
+<p align="center">
+<img src="screens/manual/p3_ferrite.png" alt="FERRITE" width="480">
+</p>
+
+Recognises an unknown toroid. Wind a few turns, connect to **S1**, type the dimensions and the turns, **SCAN**. Shows the permeability and the closest common mix. Above the frequency where losses prevail the core suits chokes, below it coils and transformers. Mixes with a similar permeability cannot be told apart for certain.
+
+### ATTENUATOR
+
+<p align="center">
+<img src="screens/manual/p3_att.png" alt="ATTENUATOR" width="480">
+</p>
+
+Attenuator between **S2** and **S1**, **SCAN**. Shows its attenuation over the range and the closest usual value. Needs the [S21 calibration](#s21-calibration).
+
+### CALCULATOR
+
+<p align="center">
+<img src="screens/manual/p3_calc.png" alt="CALCULATOR" width="480">
+</p>
+
+Ten calculators; the results change at once with each field.
+
+| Calculator | Gives |
+|---|---|
+| ANTENNA LENGTHS | Dipole, vertical, 5/8 wave, end fed, loop |
+| POWER, dBm, V | Watts, dBm, volts, amperes, S units |
+| SWR | SWR and return loss from forward and reflected power |
+| ATTENUATOR PAD | Resistors of a Pi and a T pad |
+| LC FILTER | Low or high pass of 3 to 9 parts |
+| RESONANCE | Resonance of L and C, or the C needed for a frequency |
+| AIR COIL | Inductance and wire length |
+| MAGNETIC LOOP | Capacitor, efficiency, bandwidth, voltage |
+| CABLE LOSS | Loss with the SWR, power at the antenna |
+| QTH LOCATOR | Distance and direction between two locators |
+
+<p align="center">
+<img src="screens/manual/p3_calc_filter.png" alt="LC filter" width="400">
+<img src="screens/manual/p3_calc_loop.png" alt="Magnetic loop" width="400">
+</p>
+
 ---
 
 ## 10. Signals
@@ -778,6 +1051,63 @@ Works as a simple receiver: connect an antenna or a pick-up coil to the input an
 | **EXIT** | From the graph to the search screen, then to the main menu |
 
 Touch the screen to stop a search. The result shows the frequency, voltage, level in dBm and power.
+
+### SDR RX
+
+<p align="center">
+<img src="screens/manual/sdr_rx.png" alt="SDR receiver" width="480">
+</p>
+
+A simple receiver: spectrum and waterfall of 24 kHz, sound in the headphone socket of the board. Connect an antenna to S1. **Do not connect a transmitter directly.**
+
+| Control | What it does |
+|---|---|
+| **−** / **+** | 100 Hz down / up (12.5 kHz in FM); hold to repeat |
+| *frequency* | [Frequency window](#frequency-window) |
+| **AM / USB / LSB / CW / FM** | Next mode. The orange bar under the spectrum shows what is heard. FM is the narrow FM of hand-held radios (PMR446, 2 m, 70 cm), not broadcast. |
+| **SQ** | Only in FM: squelch 0–5. 0 = always open (noise is heard), 1 opens on weak signals, 5 only on clean ones. |
+| **VOL** | Volume 1–4 and MUTE |
+| spectrum or waterfall | Tap a signal: it moves to the middle and is heard |
+
+The last frequency is stored on EXIT and 3 seconds after tuning.
+
+At the top right: the level of the received signal and the noise, in dBm (approximate). **OVERLOAD**: the signal is too strong, use an attenuator.
+
+A wide signal at the left edge on every frequency comes from the analyzer itself; it gets smaller with a lower volume.
+
+The analyzer has no input filter and no amplifier, so expect only strong stations. A signal 24 kHz below the tuned frequency, or near 3 or 5 times that frequency, can be heard as well.
+
+### RF LEVEL
+
+<p align="center">
+<img src="screens/manual/p2_level.png" alt="RF LEVEL" width="480">
+</p>
+
+Level of a signal at a known frequency in dBm and mV, with the highest value since **RESET**. Choose the **bandwidth**: 6 kHz when the frequency is not exact, 750 or 94 Hz for weaker signals; these follow a signal within 1 kHz of the entered frequency. The scale is approximate.
+
+### FREQ METER
+
+<p align="center">
+<img src="screens/manual/p2_freq.png" alt="FREQ METER" width="480">
+</p>
+
+Enter the frequency to within 10 kHz. The strongest signal there is measured several times a second; the graph shows its drift since **ZERO**. The accuracy is that of the crystal in the analyzer, so compare it with a known signal first; short changes are shown much more exactly.
+
+### HARMONICS
+
+<p align="center">
+<img src="screens/manual/p2_harm.png" alt="HARMONICS" width="480">
+</p>
+
+Harmonics 2–5 of a signal, relative to the fundamental (dBc). **A transmitter only through an attenuator, below 0 dBm at S1.** With *OVERLOAD* the values are wrong: attenuate more. Harmonics above the highest frequency of the device are left out.
+
+### SWEEP GEN
+
+<p align="center">
+<img src="screens/manual/p2_gen.png" alt="SWEEP GEN" width="480">
+</p>
+
+Generator on S2 that runs from one frequency to the other in the set time and jumps back, e.g. for aligning a filter with an oscilloscope. **Level** is the output current. The output is a square wave.
 
 ### RF GEN
 
@@ -820,11 +1150,72 @@ Sends a digital message with a few milliwatts. **You need an amateur radio licen
 
 The clock must be right to about one second. Set it in [Clock](#clock).
 
+### NCDXF
+
+<p align="center">
+<img src="screens/manual/p3_ncdxf.png" alt="NCDXF" width="480">
+</p>
+
+Shows which of the 18 beacons of the International Beacon Project sends now and how strong it is. Antenna to **S1**. The beacons take turns every 10 s; a full round takes 3 minutes, and then the table shows which parts of the world are heard. **Band** chooses one of the five frequencies.
+The time must be exact to about 1 s: tap **SYNC** exactly at a full minute. It rounds to the nearest minute, so the clock in CONFIG must be right to 30 s.
+
+### BAND NOISE
+
+<p align="center">
+<img src="screens/manual/p3_noise.png" alt="BAND NOISE" width="480">
+</p>
+
+Antenna to **S1**, no transmitter near, **SCAN**. Noise on every amateur band as an SSB receiver would hear it, in dBm and S units. The analyzer has noise of its own: scan once without the antenna, only higher readings come from the antenna.
+
+### ANT PATTERN
+
+<p align="center">
+<img src="screens/manual/p3_pattern.png" alt="ANT PATTERN" width="480">
+</p>
+
+Draws the pattern of an antenna that can be turned. You need a steady carrier some wavelengths away. Connect the antenna to **S1**, set the frequency and the step, turn the antenna to the angle shown and tap **MEASURE**; repeat for the whole circle. **UNDO** removes the last point. Result: direction of the strongest signal, front to back, beam width.
+
+### A/B TEST
+
+<p align="center">
+<img src="screens/manual/p3_ab.png" alt="A/B TEST" width="480">
+</p>
+
+Compares two antennas on the same signal. Connect the first one to **S1** and tap **MEASURE A**, then the second one and **MEASURE B**. Repeat a few times in turn, because the signal changes with time. The window shows the mean difference and the spread.
+
+### BAND INFO
+
+<p align="center">
+<img src="screens/manual/p3_info.png" alt="BAND INFO" width="480">
+</p>
+
+Common frequencies of a band (CW QRP, WSPR, FT8, SSTV and others, IARU region 1). **SWR** measures the antenna at **S1** on each of them.
+
+### CW BEACON
+
+<p align="center">
+<img src="screens/manual/p3_cw.png" alt="CW BEACON" width="480">
+</p>
+
+Sends a text in Morse code on **S2** again and again, with the set speed and pause. **TEXT** changes the text (`_` is a space); it is kept on the card in `beacon.txt`. EXIT and STOP also work during sending.
+**Output** chooses where it goes: **RF, S2** as above, or **AUDIO**, a tone in the headphones instead (S2 stays off). Then **Tone** (300–3000 Hz) and **Level** in % replace the frequency and the current. AUDIO suits listening, practice, or the microphone input of a transmitter.
+S2 gives a square wave: put a **low-pass filter** between S2 and an antenna, and send only where your licence allows.
+
+### RTTY TX
+
+<p align="center">
+<img src="screens/manual/p3_rttytx.png" alt="RTTY TX" width="480">
+</p>
+
+Sends the text once as RTTY on **S2**. The text is the same as in CW BEACON. **Mark** is the upper frequency, the space is lower by **Shift**.
+**Output**: **RF, S2** as above, or **AUDIO**, two tones in the headphones instead (S2 stays off). **Mark** is then a tone (300–3000 Hz, usually 2125) and the space is *higher* by **Shift**; through the microphone input of a transmitter in LSB this gives the usual signal on the air. RTTY RX reads it with **Tones** at NORMAL.
+S2 gives a square wave: put a **low-pass filter** between S2 and an antenna, and send only where your licence allows.
+
 ---
 
 ## 11. Audio tools
 
-They use the two built-in microphones, so no cable is needed: put the analyzer near the loudspeaker.
+The receiving ones use the two built-in microphones, so no cable is needed: put the analyzer near the loudspeaker. The sending ones use the headphone output.
 
 ### SSTV
 
@@ -832,7 +1223,18 @@ They use the two built-in microphones, so no cable is needed: put the analyzer n
 <img src="screens/sstv.png" alt="SSTV receive" width="480">
 </p>
 
-Receives pictures in **Robot36** mode. Reception starts by itself. **CLEAR** erases the picture, **SAVE BMP** stores it in `/aa/sstv/`.
+Receives pictures. Reception starts by itself and the mode is recognised by itself; its name appears at the top right:
+
+| Family | Modes |
+|---|---|
+| Robot | 36, 72 |
+| Martin | M1, M2 |
+| Scottie | S1, S2, DX |
+| PD | 50, 90, 120, 160, 180, 240, 290 |
+| Others | Wraase SC2-180, Pasokon P3, P5, P7 |
+
+Started in the middle of a transmission, it finds the mode after three lines, but the picture then begins at the top. **CLEAR** erases the picture, **SAVE BMP** stores it in `/aa/sstv/`.
+Large pictures (e.g. PD120, 640 × 496) are scaled down on the screen and saved in full size.
 **Tone** and **Level** help to set the volume: if the level is close to 0 dB, turn the loudspeaker down.
 
 ### MORSE
@@ -867,6 +1269,70 @@ Audio spectrum (top) and its history, the waterfall (bottom).
 | **PEAK** | Holds the highest values |
 | **Tap the spectrum** | Cursor with frequency and level |
 | **Tap the waterfall** | Pause / continue |
+
+### SSTV TX
+
+<p align="center">
+<img src="screens/manual/p3_sstvtx.png" alt="SSTV TX" width="480">
+</p>
+
+Sends a picture as sound from the **headphone output**, in any of the 18 modes of the receiver. **Picture**: a test card, or the last picture stored with SAVE BMP. Connect the headphone output to the microphone input of a transmitter (through a resistor divider if it is too loud), or hold a loudspeaker to a phone with an SSTV program.
+
+### RTTY RX
+
+<p align="center">
+<img src="screens/manual/p3_rtty.png" alt="RTTY RX" width="480">
+</p>
+
+Decodes RTTY from the loudspeaker of a receiver. **FIND** looks for the two tones, or type **Mark** by hand. No sensible text: change **Tones** to REVERSE (the other sideband), **Shift** or **Baud** (amateurs: 170 Hz, 45.45).
+
+### PSK31 RX
+
+<p align="center">
+<img src="screens/manual/p3_psk.png" alt="PSK31 RX" width="480">
+</p>
+
+Decodes PSK31 (BPSK). **FIND** takes the strongest tone, then the window follows it. If several stations are heard, type the **Tone** of the wanted one (to about 5 Hz).
+
+### APRS RX
+
+<p align="center">
+<img src="screens/manual/p3_aprs.png" alt="APRS RX" width="480">
+</p>
+
+Decodes APRS packets (1200 baud) from the loudspeaker of an FM radio, in Europe on 144.800 MHz. Only packets without errors are shown. Open the squelch of the radio, otherwise the beginning may be cut off.
+
+### DTMF
+
+<p align="center">
+<img src="screens/manual/p3_dtmf.png" alt="DTMF" width="480">
+</p>
+
+Shows the keys pressed on a radio or phone.
+
+### SCOPE
+
+<p align="center">
+<img src="screens/manual/p3_scope.png" alt="SCOPE" width="480">
+</p>
+
+Waveform of the sound, its frequency, level and distortion (THD). **HOLD** stops the picture. The THD includes the distortion of the loudspeaker and the microphone.
+
+### AUDIO GEN
+
+<p align="center">
+<img src="screens/manual/p3_agen.png" alt="AUDIO GEN" width="480">
+</p>
+
+Sound from the **headphone output**: a sine, a square wave or noise, 20 Hz to 20 kHz. With **Tone 2** above 0 it gives two equal tones, e.g. 700 and 1900 Hz for testing an SSB transmitter.
+
+### CW TRAINER
+
+<p align="center">
+<img src="screens/manual/p3_train.png" alt="CW TRAINER" width="480">
+</p>
+
+Plays a letter in the headphones; tap the right one of the four buttons. **REPEAT** plays it again. **Letters** is the number of letters in use, added in the order of Koch: start with 4 or 5 and add one when most answers are right.
 
 ---
 
@@ -922,6 +1388,14 @@ AA600 (RigExpert AntScope), N2PK Linsmith, or NanoVNA. Set the same baud rate in
 
 Hold the analyzer upright for Tetris. `<` `>` move, **ROT** turns, **DOWN** lowers, **DROP** drops the piece. The best score is saved.
 Drag the cube to spin it.
+
+### SELF TEST
+
+<p align="center">
+<img src="screens/manual/p3_self.png" alt="SELF TEST" width="480">
+</p>
+
+Take everything off S1 and S2, then **TEST**. Checks the card, the calibrations, the clock, the battery, the generator with the detector, the receiver, the microphones and the memory. It begins with a turning cube for 2 seconds: this measures how many frames per second the screen shows (up to about 60). The list also gives the IP address for the [web view](#web-view) and the free memory (RAM and SDRAM). **Slide the list with a finger** to see all of it. **note** is not a fault, only a missing thing that some functions need.
 
 ---
 

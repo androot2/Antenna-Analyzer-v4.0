@@ -27,6 +27,9 @@ void SND_Start(uint32_t rate);
 /// Play a short sound. Mixed with the end of the previous one, no clicks.
 /// Silent while the codec is used by another window (microphone etc.).
 void SND_Play(int snd);
+
+/// Wait for the end of the short sound: the headphone output leaks into the codec input.
+void SND_Wait(void);
 // Digital microphones at 16 kHz into buf (n half-words, circular DMA) with the sounds kept on; 0 = codec error
 int SND_MicStart(uint16_t *buf, uint32_t n);
 
@@ -52,6 +55,13 @@ typedef struct
     int n[3];
     int bpm;
 } SND_Music_t;
+
+/// Continuous sound of the caller (SDR receiver), 48 kHz mono, played on both ears.
+/// About 170 ms are kept ahead; the other sounds are silent until SND_StreamStop.
+void SND_StreamStart(void);
+void SND_StreamWrite(const int16_t *p, int n);
+int SND_StreamRoom(void); // frames that may be written now to keep that lead (for sounds that do not follow the input)
+void SND_StreamStop(void);
 
 /// Start the music (streamed by DMA from a ring buffer). Call SND_MusicPoll
 /// at least every 200 ms to keep it going.

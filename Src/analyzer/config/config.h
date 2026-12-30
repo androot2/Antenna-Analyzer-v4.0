@@ -27,10 +27,10 @@ int DBG_Printf(const char *fmt, ...);
 #define BAND_FMIN 100000ul //BAND_FMIN must be multiple 100000
 
 // Firmware version: the only place to change it. FW_VERSION is shown on the main screen
-// ("ANDROOT v4.03"), FW_VERSION_NUM (version x 100) is written to the configuration file
+// ("ANDROOT v4.1"), FW_VERSION_NUM (version x 100) is written to the configuration file
 // (CFG_PARAM_VERSION; AKF-1.04 stored the 4 characters of "3.0d" there). Nothing reads it.
-#define FW_VERSION "4.03"
-#define FW_VERSION_NUM 403
+#define FW_VERSION "4.1"
+#define FW_VERSION_NUM 410
 
 //#define MAX_BAND_FREQ  450000000ul
 //#define MAX_BAND_FREQ  600000000ul
@@ -193,6 +193,42 @@ typedef enum
     CFG_PARAM_IQ_WINDOW,    // IQ window: 0 rectangular (off), 1 Hann
     CFG_PARAM_HTTP_ENABLE,  // Ethernet web screen view: 0 off, 1 on
     CFG_PARAM_CUBIC,        // 4-point cubic interpolation of OSL data and FAST sweep points: 0 off (parabola), 1 on
+    // Last frequencies of the windows, 0: not set yet. New ones only at the end: the file is read by position
+    CFG_PARAM_SDR_F,       // Hz
+    CFG_PARAM_FIND_F,      // FIND SIGNAL, kHz
+    CFG_PARAM_FIND_SPAN,   // kHz
+    // page2.c, kHz
+    CFG_PARAM_P2_DIPOLE,
+    CFG_PARAM_P2_FEED,
+    CFG_PARAM_P2_LEVEL,
+    CFG_PARAM_P2_METER,
+    CFG_PARAM_P2_HARM,
+    CFG_PARAM_P2_LOG,
+    CFG_PARAM_P2_CUT,
+    CFG_PARAM_P2_MATCH,
+    CFG_PARAM_P2_CORE,
+    // ranges: start, end
+    CFG_PARAM_P2_UNUN,
+    CFG_PARAM_P2_UNUN_TO,
+    CFG_PARAM_P2_SWEEP,
+    CFG_PARAM_P2_SWEEP_TO,
+    CFG_PARAM_P2_CABLE,
+    CFG_PARAM_P2_CABLE_TO,
+    CFG_PARAM_P2_FILTER,
+    CFG_PARAM_P2_FILTER_TO,
+    CFG_PARAM_P2_AMP,
+    CFG_PARAM_P2_AMP_TO,
+    CFG_PARAM_P2_COIL,
+    CFG_PARAM_P2_COIL_TO,
+    // page3.c, kHz
+    CFG_PARAM_P3_CW,
+    CFG_PARAM_P3_RTTY,
+    CFG_PARAM_P3_PATTERN,
+    CFG_PARAM_P3_AB,
+    CFG_PARAM_P3_TRAP,
+    CFG_PARAM_P3_TRAP_TO,
+    CFG_PARAM_P3_ATT,
+    CFG_PARAM_P3_ATT_TO,
     //For count of params ---------------------
     CFG_NUM_PARAMS
 } CFG_PARAM_t;

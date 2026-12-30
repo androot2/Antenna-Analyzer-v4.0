@@ -40,6 +40,9 @@
 #include "tetris.h"
 #include "cube.h"
 #include "audiofft.h"
+#include "page2.h"
+#include "sdr.h"
+#include "page3.h"
 #include "stm32_ub_adc3_single.h"
 #include "DS3231.h"
 #include "net.h"
@@ -517,6 +520,227 @@ static void DrawNetStatus(int force)
     shown = 1;
 }
 
+//------------------------------------------------------------------------------
+// Pages of the main menu: a finger moved left / right slides to the next / previous one
+//------------------------------------------------------------------------------
+#define MENU_PAGES 3
+#define TILES_Y1 6     // the rows y1 .. y2 - 1 slide; the page dots above and the
+#define TILES_Y2 256   // status bar below stay in place
+#define SWIPE_MIN 15   // px, a shorter move is a tap
+#define SLIDE_MS 250   // the rest of the way after the release
+
+// The tiles row by row: to move one, move its line
+static const struct
+{
+    const unsigned char *img;
+    void (*proc)(void);
+} s_tiles[MENU_PAGES][4 * 5] = {
+    { // left: workshop
+        // parts
+        {tile_l_c_meter, Measure_LCR_Proc},
+        {tile_coil_choke, P2_Coil},
+        {tile_core, P2_Core},
+        {tile_ferrite, P3_Ferrite},
+        {tile_quartz_data, Quartz_proc},
+        // two-ports, S2 to S1
+        {tile_xtal_sort, P2_XtalSort},
+        {tile_filter, P2_Filter},
+        {tile_s21_gain, Track_Proc},
+        {tile_amp_gain, P2_AmpGain},
+        {tile_attenuator, P3_Attenuator},
+        // signals: generators and measuring
+        {tile_rf_gen, GENERATOR_Window_Proc},
+        {tile_sweep_gen, P2_SweepGen},
+        {tile_rf_level, P2_RfLevel},
+        {tile_freq_meter, P2_FreqMeter},
+        {tile_harmonics, P2_Harmonics},
+        // sound, tools
+        {tile_audio_gen, P3_AudioGen},
+        {tile_scope, P3_Scope},
+        {tile_band_info, P3_BandInfo},
+        {tile_calculator, P3_Calc},
+        {tile_self_test, P3_SelfTest},
+    },
+    { // middle: antennas and cables
+        // antenna: SWR
+        {tile_freq_sweep, PANVSWR2_Proc},
+        {tile_single_freq, Single_Frequency_Proc},
+        {tile_multi_swr, MultiSWR_Proc},
+        {tile_tune_swr, Tune_SWR_Proc},
+        {tile_ant_report, P2_AntReport},
+        // antenna: tuning
+        {tile_dipole_trim, P2_DipoleTrim},
+        {tile_feedpoint_z, P2_Feedpoint},
+        {tile_unun_balun, P2_Unun},
+        {tile_stub_match, P2_StubMatch},
+        {tile_time_log, P2_TimeLog},
+        // cables
+        {tile_tdr_mode, TDR_Proc},
+        {tile_cable_loss, P2_CableLoss},
+        {tile_cable_vf, P2_CableVf},
+        {tile_cable_z0, P2_CableZ0},
+        {tile_stub_cut, P2_StubCut},
+        // antenna in use
+        {tile_trap, P3_Trap},
+        {tile_ant_pattern, P3_Pattern},
+        {tile_a_b_test, P3_AbTest},
+        {tile_band_noise, P3_BandNoise},
+        {tile_ncdxf, P3_Ncdxf},
+    },
+    { // right: receiving, sending, device
+        // receiver, decoders
+        {tile_sdr_rx, SDR_Proc},
+        {tile_find_signal, SPECTR_FindFreq},
+        {tile_dsp, AUDIOFFT_Proc},
+        {tile_dtmf, P3_Dtmf},
+        {tile_aprs_rx, P3_Aprs},
+        // decoders, learning
+        {tile_sstv, SSTV_Proc},
+        {tile_morse, MORSE_Proc},
+        {tile_rtty_rx, P3_RttyRx},
+        {tile_psk31_rx, P3_Psk31},
+        {tile_cw_trainer, P3_CwTrainer},
+        // sending, below its receiver
+        {tile_sstv_tx, SSTV_Tx},
+        {tile_cw_beacon, P3_CwBeacon},
+        {tile_rtty_tx, P3_RttyTx},
+        {tile_wspr, WeakSignal_Proc},
+        {tile_snapshot, Reload_Proc},
+        // device
+        {tile_usb_hs, USBD_Proc},
+        {tile_tetris, TETRIS_Proc},
+        {tile_3d_cube, CUBE_Proc},
+        {tile_flip_screen, Rotate},
+        {tile_config, MenuSettings},
+    },
+};
+static int s_page = 1; // the main page is in the middle
+
+static void DrawMain(void)
+{
+    LCD_BeginFrame();
+    LCD_FillAll(LCD_RGB(64, 64, 64)); // as around the tiles
+    for (int i = 0; i < 4 * 5; i++)
+    {
+        const unsigned char *t = s_tiles[s_page][i].img;
+        LCD_DrawPacked(LCD_MakePoint(TILE_X(i % 5), TILE_Y(i / 5)), TILE_W, TILE_H, t + 1, tile_pal[t[0]]);
+    }
+    for (int i = 0; i < MENU_PAGES; i++)
+        LCD_FillCircle(LCD_MakePoint(UI_W / 2 + 12 * i - 6 * (MENU_PAGES - 1), 3), 2, i == s_page ? CurvColor : LCD_GRAY);
+    DrawVersion();
+    DrawNetStatus(1);
+    DateTime();
+    DisplayVoltage();
+    LCD_EndFrame();
+}
+
+static void MenuTap(LCDPoint p)
+{
+    const int col = ((int)p.x - TILE_X(0) + TILE_GAP / 2) / (TILE_W + TILE_GAP), row = ((int)p.y - TILE_Y(0) + TILE_GAP / 2) / (TILE_H + TILE_GAP);
+    if ((int)p.x < TILE_X(0) - TILE_GAP / 2 || col > 4 || row > 3)
+        return;
+    TRACK_Beep(1);
+    s_tiles[s_page][row * 5 + col].proc();
+    TOUCH_WaitRelease();
+    Sleep(50);
+    DrawMain();
+    PROTOCOL_Reset();
+}
+
+// One frame of the slide. from, to: whole screens as stored by LCD_Push; off: shift of
+// 'from' in px; side: 1 = 'to' lies on the right of it, -1 = on the left
+static void SlideFrame(const uint32_t *from, const uint32_t *to, int off, int side)
+{
+    const uint32_t *near = abs(off) > UI_W / 2 ? to : from;
+    int y1 = TILES_Y1, y2 = TILES_Y2;
+    if (LCD_Get_Orientation())
+    { // the buffers are in physical coordinates: turned by 180 degrees
+        off = -off;
+        side = -side;
+        y1 = UI_H - TILES_Y2;
+        y2 = UI_H - TILES_Y1;
+    }
+    const int n = abs(off), top = y1 * UI_W; // n columns of 'to' are visible
+    LCD_BeginFrame();
+    uint32_t *fb = LCD_BeginRaw();
+    LCD_DMA2D_CopyStart(near, fb, UI_W, y1, UI_W, UI_W);
+    LCD_DMA2D_CopyStart(near + y2 * UI_W, fb + y2 * UI_W, UI_W, UI_H - y2, UI_W, UI_W);
+    if (n < UI_W)
+        LCD_DMA2D_CopyStart(from + top + (side > 0 ? n : 0), fb + top + (side > 0 ? 0 : n), UI_W - n, y2 - y1, UI_W, UI_W);
+    if (n > 0)
+        LCD_DMA2D_CopyStart(to + top + (side > 0 ? 0 : UI_W - n), fb + top + (side > 0 ? UI_W - n : 0), n, y2 - y1, UI_W, UI_W);
+    LCD_DMA2D_Wait();
+    LCD_EndRawNoCopy(0, 0, UI_W - 1, UI_H - 1); // every frame is drawn whole
+    LCD_EndFrame();
+}
+
+// The screen was touched at p0: waits for the release. Returns 0 for a tap, 1 when the
+// finger moved sideways (the page followed it, then slid on or back)
+static int MenuSwipe(LCDPoint p0)
+{
+    const uint32_t t0 = HAL_GetTick();
+    LCDPoint p = p0;
+    do
+    {
+        if (!TOUCH_Poll(&p))
+            return 0;
+    } while (abs((int)p.x - (int)p0.x) < SWIPE_MIN);
+
+    const int side = p.x < p0.x ? 1 : -1, old = s_page;
+    if (old + side < 0 || old + side >= MENU_PAGES)
+    { // no page there
+        TOUCH_WaitRelease();
+        return 1;
+    }
+
+    LCD_BeginFrame(); // nothing is shown until the first frame of the slide
+    const uint32_t *from = (const uint32_t *)LCD_Push();
+    s_page = old + side;
+    DrawMain();
+    const uint32_t *to = (const uint32_t *)LCD_Push();
+    if (!to)
+    { // the screen stack is full: change the page without the slide
+        if (from)
+            LCD_Pop();
+        DrawMain();
+        LCD_EndFrame();
+        TOUCH_WaitRelease();
+        return 1;
+    }
+    int way = 0, last = -1; // px towards the new page
+    do
+    {
+        way = side * ((int)p0.x - (int)p.x) - SWIPE_MIN; // starts from 0, without a jump
+        way = way < 0 ? 0 : (way > UI_W ? UI_W : way);
+        if (way != last)
+            SlideFrame(from, to, -side * way, side);
+        if (last < 0)
+            LCD_EndFrame();
+        last = way;
+    } while (TOUCH_Poll(&p));
+
+    // far enough, or a quick flick: on to the new page, otherwise back
+    const int go = way > UI_W / 3 || (way > 20 && HAL_GetTick() - t0 < 400);
+    const uint32_t t1 = HAL_GetTick();
+    float t;
+    do
+    {
+        t = (float)(HAL_GetTick() - t1) / SLIDE_MS;
+        const float u = t < 1.f ? 1.f - t : 0.f; // slows down towards the end
+        SlideFrame(from, to, -side * (int)((go ? UI_W : 0) + (way - (go ? UI_W : 0)) * u * u * u), side);
+    } while (t < 1.f);
+
+    LCD_BeginFrame();
+    LCD_Pop();
+    LCD_Pop(); // the old page, whole
+    if (go)
+        DrawMain();
+    else
+        s_page = old;
+    LCD_EndFrame();
+    return 1;
+}
+
 void MainWnd(void)
 {
     //uint8_t i;
@@ -538,12 +762,9 @@ void MainWnd(void)
     BSP_LCD_SelectLayer(1);
     LCD_ShowActiveLayerOnly();
 
-    LCD_DrawBitmap(LCD_MakePoint(0, 0), mainimg_bmp, mainimg_bmp_size); // Main screen bitmap
+    DrawMain();
 
     TOUCH_WaitRelease();
-
-    DrawVersion();
-    DrawNetStatus(1);
 
     PROTOCOL_Reset();
     InitVoltage();
@@ -566,106 +787,8 @@ void MainWnd(void)
         LCDPoint pt;
         if (TOUCH_Poll(&pt))
         {
-            int touchIndex = GetTouchIndex(pt, buttonsArea, BUTTON_COUNT);
-
-            if (touchIndex > -1)
-            {
-                TRACK_Beep(1);
-
-                TOUCH_WaitRelease();
-
-                switch (touchIndex)
-                {
-
-                //LINE 1
-                case BTN_SINGLE:
-                    Single_Frequency_Proc();
-                    break;
-                case BTN_SWEEP:
-                    PANVSWR2_Proc();
-                    break;
-                case BTN_MULTISWR:
-                    MultiSWR_Proc();
-                    break;
-                case BTN_TUNESWR:
-                    Tune_SWR_Proc();
-                    break;
-                case BTN_TDR:
-                    TDR_Proc();
-                    break;
-
-                //LINE 2
-                case BTN_FIND:
-                   SPECTR_FindFreq();
-                    break;
-                case BTN_QUARTZ:
-                    Quartz_proc();
-                    break;
-                case BTN_RFGEN:
-                    GENERATOR_Window_Proc();
-                    break;
-                case BTN_SNAPSHOT:
-                    Reload_Proc();
-                    break;
-                case BTN_USB:
-                    USBD_Proc();
-                    break;
-
-                case BTN_LC:
-                    Measure_LCR_Proc();
-                    break;
-
-                //LINE 3
-                case BTN_CONFIG:
-                    MenuSettings();
-                    break;
-                case BTN_DSP:
-                    AUDIOFFT_Proc();
-                    break;
-
-                case BTN_TRACKER: // S21
-                   Track_Proc();
-                    break;
-
-                case BTN_WSPR:
-                    WeakSignal_Proc();
-                    break;
-
-                case BTN_SSTV:
-                    SSTV_Proc();
-                    break;
-
-                case BTN_MORSE:
-                    MORSE_Proc();
-                    break;
-
-                case BTN_TETRIS:
-                    TETRIS_Proc();
-                    break;
-
-                case BTN_FLIP:
-                    Rotate();
-                    break;
-
-                case BTN_CUBE:
-                    CUBE_Proc();
-                    break;
-                }
-
-                TOUCH_WaitRelease();
-
-                Sleep(50);
-                //Redraw main window
-                //BSP_LCD_SelectLayer(1);
-                LCD_DrawBitmap(LCD_MakePoint(0, 0), mainimg_bmp, mainimg_bmp_size);
-                DrawVersion();
-                //LCD_ShowActiveLayerOnly();
-                DrawNetStatus(1);
-                PROTOCOL_Reset();
-
-                Voltage(); //reduce delay time for display voltage information
-                DisplayVoltage();
-            } //end of if (check touch)
+            if (!MenuSwipe(pt))
+                MenuTap(pt);
         }
 
         PROTOCOL_Handler(); // UART communication USB AA600 emulation or LinSmith

@@ -62,15 +62,18 @@ void OSL_LoadErrCorr(void);
 void OSL_Abort(void);  // stop the running calibration scan (from its progress callback)
 int OSL_Aborted(void); // the last calibration scan was stopped
 void OSL_ReportDefer(int on); // 1: collect calibration file messages, 0: show them as one
-void OSL_ScanErrCorr(void (*progresscb)(uint32_t));
+void OSL_ScanErrCorr(void (*progresscb)(uint32_t)); // in memory only
+void OSL_SaveErrCorr(void);
+int OSL_NeedsRepeat(void); // the selected OSL file is older than the HW calibration
 void OSL_CorrectErr(uint32_t fhz, float *magdif, float *phdif);
 int32_t OSL_IsErrCorrLoaded(void);
 //KD8CEC
 void OSL_LoadTXCorr(void);
-int32_t OSL_ScanTXCorr(void (*progresscb)(uint32_t)); // 0 = OK, -1 = no signal (warning shown)
-void OSL_ScanTXAttenuator(void (*progresscb)(uint32_t));
+int32_t OSL_ScanTXCorr(void (*progresscb)(uint32_t)); // in memory only; 0 = OK, -1 = no signal (warning shown)
+void OSL_ScanTXAttenuator(void (*progresscb)(uint32_t)); // in memory only
 float OSL_CorrectTX(float inp, float Corr0dB, float CorrAtt);
 int32_t OSL_IsTXCorrLoaded(void);
+int32_t OSL_HasTXAttenuator(void); // the loaded S21 calibration has step 2 (attenuator)
 int OSL_Calc_dBPix(float inp);
 extern void progress_cb(uint32_t new_percent);
 extern void S21progress_cb(uint32_t new_percent);

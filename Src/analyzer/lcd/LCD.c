@@ -996,6 +996,25 @@ void LCD_DrawBitmap(LCDPoint origin, const uint8_t *bmpData, uint32_t bmpDataSiz
         WARNINGF("Bad picture", "The bitmap cannot be decoded (error %d).", (int)code);
 }
 
+void LCD_DrawPacked(LCDPoint origin, int w, int h, const uint8_t *data, const uint32_t *pal)
+{
+    lcd_begin();
+    for (int i = 0; i < w * h;)
+    {
+        const int run = *data >= 128;
+        int n = run ? *data - 125 : *data + 1;
+        data++;
+        for (; n > 0 && i < w * h; n--, i++)
+        {
+            raw_px(origin.x + i % w, origin.y + i / w, pal[*data] | 0xFF000000ul); // opaque
+            data += !run;
+        }
+        data += run;
+    }
+    mark_logical(origin.x, origin.y, origin.x + w - 1, origin.y + h - 1);
+    lcd_end();
+}
+
 //========================================================================================================
 // Display backup (to avoid redraws after running child window)
 // to be used in temporary windows and pop-ups

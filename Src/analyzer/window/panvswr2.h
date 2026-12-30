@@ -60,6 +60,8 @@ unsigned long GetUpper(int i);
 unsigned long GetLower(int i);
 
 void Quartz_proc(void);
+/// One measurement of the QUARTZ window at CFG_PARAM_MEAS_F, with its progress screen. 1: OK, 0: none found, -1: EXIT
+int Quartz_One(uint32_t *fs, float *rs, float *q);
 
 void ShowFr(int digits);
 int IsFinHamBands(uint32_t f_kHz);

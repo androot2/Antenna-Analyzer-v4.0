@@ -51,6 +51,13 @@ e.u.mem_write(A, struct.pack('<II', 14000, 10))
 e.call('PanFreqWindow', (A, A + 4, 1), [('idle', 3), ('tap', 447, 116), ('idle', 3), ('shot', 'band 40'), ('tap',) + OK, ('idle', 5)], tmo=200)
 check('band 40: f', e.r32(A), 7000)
 check('band 40: span >= band', BS[e.r32(A + 4)] in (200, 400), True)
+# 6b. no span (pBs NULL): the band keys fill its place (40 m where >> was), the frequency comes back, 0 stays untouched
+e.u.mem_write(A, struct.pack('<II', 14000, 0x5A5A)); e.u.mem_write(0, b'\x77' * 4)
+e.call('PanFreqWindow', (A, 0, 0), [('idle', 3), ('shot', 'no span'), ('tap', 447, 72), ('idle', 3), ('tap',) + OK, ('idle', 5)], tmo=200)
+check('no span: band 40', e.r32(A), 7000)
+check('no span: nothing written to NULL', e.r32(0), 0x77777777)
+e.call('PanFreqWindow', (A, 0, 0), [('idle', 3), ('tap',) + OK, ('idle', 5)], tmo=200)
+check('no span: OK without a change', e.u.reg_read(UC_ARM_REG_R0) & 255, 0)
 # 7. SpanNear / SpanCover
 for k, want in ((600, 400), (1167, 1000), (2333, 2000), (4667, 4000), (48000, 40000), (1, 2), (5000000, 1000000)):
     e.call('SpanNear', (k,), quiet=True); check('SpanNear(%d)' % k, BS[e.u.reg_read(UC_ARM_REG_R0)], want)

@@ -38,7 +38,6 @@ static uint32_t f_maxstep = 500000;
 static uint32_t redrawWindow;
 static uint32_t fx = 14000000ul; //start frequency, in Hz
 static uint32_t fxkHz;           //frequency, in kHz
-static BANDSPAN pBs1;
 static LCDPoint pt;
 static bool mod_AM, mod_FM;
 static uint32_t fxG;
@@ -147,9 +146,9 @@ static void GENERATOR_SetFreq(void)
     //    TOUCH_WaitRelease(); WK
     fx = CFG_GetParam(CFG_PARAM_GEN_F);
     fxkHz = fx / 1000;
-    if (PanFreqWindow(&fxkHz, &pBs1, false))
+    if (PanFreqWindow(&fxkHz, NULL, false))
     {
-        //Span or frequency has been changed
+        //Frequency has been changed
         CFG_SetParam(CFG_PARAM_GEN_F, fxkHz * 1000);
     }
     // uint32_t val = NumKeypad(CFG_GetParam(CFG_PARAM_MEAS_F)/1000, BAND_FMIN/1000, CFG_GetParam(CFG_PARAM_BAND_FMAX)/1000, "Set measurement frequency, kHz");

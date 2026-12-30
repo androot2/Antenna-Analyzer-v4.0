@@ -45,6 +45,7 @@ check('STOP: scan ends early', 0 < n(0) < 216, '%d points' % n(0))
 # calibration menu with 5 tiles
 for n in ('PROTOCOL_Reset', 'PROTOCOL_Handler', 'getTime', 'getDate'): e.stub(n, 0)
 st['n'] = 0
+e.var('s_page', 2)   # CONFIG is on the right page
 e.call('MainWnd', (), [('idle', 150), ('tap', 425, 225), ('idle', 150), ('tap', 400, 80), ('idle', 150), ('shot', 'calibration menu'),
                        ('tap', 240, 248), ('idle', 150), ('shot', 'tile 5 opens Signal Level')], tmo=240, quiet=True)
 check('5th tile opens Signal Level', st['n'] == 0 and len(e.shots) == 6, 'shots %d' % len(e.shots))

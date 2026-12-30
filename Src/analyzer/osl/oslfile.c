@@ -341,6 +341,29 @@ int OSL_Aborted(void)
     return s_abort;
 }
 
+// repeat.bin: bit n = OSL file n ('A' + n) was made before the last HW calibration.
+// File dates are no use here: the clock may be not set.
+static uint16_t repeat_read(void)
+{
+    TCHAR path[64];
+    uint16_t mask = 0;
+    sprintf(path, "%s/repeat.bin", g_cfg_osldir);
+    return osl_load(path, CAL_RAW, &mask, sizeof mask, 1, 0) == 0 ? mask : 0; // no file: nothing to repeat
+}
+
+static void repeat_write(uint16_t mask)
+{
+    TCHAR path[64];
+    sprintf(path, "%s/repeat.bin", g_cfg_osldir);
+    osl_save(path, CAL_RAW, &mask, sizeof mask, 1);
+}
+
+int OSL_NeedsRepeat(void)
+{
+    const int32_t n = OSL_GetSelected();
+    return n >= 0 && n < MAX_OSLFILES && ((repeat_read() >> n) & 1);
+}
+
 int32_t OSL_IsErrCorrLoaded(void)
 {
     return osl_err_loaded;
@@ -378,12 +401,16 @@ void OSL_ScanErrCorr(void (*progresscb)(uint32_t))
         OSL_LoadErrCorr();
         return;
     }
-    osl_err_loaded = 1; // valid in memory even if saving fails
-    //Store to file
+    osl_err_loaded = 1; // valid in memory, stored by OSL_SaveErrCorr
+}
+
+void OSL_SaveErrCorr(void)
+{
     TCHAR path[64];
     sprintf(path, "%s/errcorr.osl", g_cfg_osldir);
     f_mkdir(g_cfg_osldir);
-    osl_save(path, CAL_HW, osl_errCorr, sizeof(*osl_errCorr), OSL_NUM_VALID_ENTRIES);
+    if (osl_save(path, CAL_HW, osl_errCorr, sizeof(*osl_errCorr), OSL_NUM_VALID_ENTRIES) == 0)
+        repeat_write(0xFFFF); // every OSL file is older now
 }
 
 //Linear interpolation; idea: OM0IM, DH1AKF
@@ -507,6 +534,8 @@ int32_t OSL_GetSelected(void)
 
 int32_t OSL_IsSelectedValid(void)
 {
+    if (OSL_GetSelected() >= 0 && osl_file_loaded != OSL_GetSelected()) // another file was selected
+        OSL_LoadFromFile();
     if (-1 == OSL_GetSelected() || osl_file_status != OSL_FILE_VALID)
         return 0;
     return 1;
@@ -589,7 +618,8 @@ static void OSL_StoreFile(void)
         return;
     sprintf(path, "%s/%s.osl", g_cfg_osldir, OSL_GetSelectedName());
     f_mkdir(g_cfg_osldir);
-    osl_save(path, CAL_OSL, osl_data, sizeof(*osl_data), OSL_NUM_VALID_ENTRIES);
+    if (osl_save(path, CAL_OSL, osl_data, sizeof(*osl_data), OSL_NUM_VALID_ENTRIES) == 0 && OSL_NeedsRepeat())
+        repeat_write(repeat_read() & ~(1u << OSL_GetSelected()));
 }
 
 static int32_t OSL_LoadFromFile(void)
@@ -697,9 +727,6 @@ static float complex OSL_CorrectG(uint32_t fhz, float complex gMeasured)
     {
         return gMeasured;
     }
-
-    if (OSL_GetSelected() >= 0 && osl_file_loaded != OSL_GetSelected()) //Reload OSL file if needed
-        OSL_LoadFromFile();
 
     if (OSL_GetSelected() < 0 || !OSL_IsSelectedValid())
     {
@@ -820,6 +847,11 @@ float complex OSL_GtoMA(float complex G)
 //Network Analyzer (S21 Gain)Calibration
 //KD8CEC
 //-----------------------------------------------------------
+int32_t OSL_HasTXAttenuator(void)
+{
+    return OSL_IsTXCorrLoaded() && osl_txCorr[0].valAtt > 0;
+}
+
 int32_t OSL_IsTXCorrLoaded(void)
 {
     return (osl_tx_loaded == 1) && (WorkBuffMode == 2);
@@ -887,6 +919,7 @@ int32_t OSL_ScanTXCorr(void (*progresscb)(uint32_t))
         S21progress_cb((i * 100) / OSL_NUM_VALID_ENTRIES);
     }
     GEN_SetMeasurementFreq(0);
+    CLK2_drive = 3; // the window can be left without step 2
     return 0;
 }
 
@@ -915,9 +948,8 @@ void OSL_ScanTXAttenuator(void (*progresscb)(uint32_t))
         S21progress_cb((i * 100) / OSL_NUM_VALID_ENTRIES);
     }
 
+    GEN_SetMeasurementFreq(0);
     CLK2_drive = 3; // CLK2: 8 mA => +5 dBm
-
-    SaveS21CorrToFile();
 }
 
 void SaveS21CorrToFile(void)

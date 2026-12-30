@@ -68,13 +68,14 @@ S = lambda n: [('shot', n)]
 def settings():
     e = new()
     SET = tap(425, 225, 150)
-    sc = [('idle', 200)] + S('main_menu') + SET + S('settings')
+    sc = [('idle', 200)] + S('main_menu') + [('press', x, 100) for x in range(400, 99, -10)] + [('idle', 60)] + S('main_menu2') + SET + S('settings')
     sc += tap(80, 80, 60) + S('colours') + tap(40, 22, 60)
     sc += tap(80, 155, 60) + S('battery') + tap(40, 22, 60)
     sc += tap(400, 80, 60) + S('calibration_menu') + tap(40, 22, 60)
     sc += tap(240, 155, 60) + S('date') + tap(40, 22, 60)
     sc += tap(240, 80, 60) + S('config_groups') + tap(80, 80, 60) + S('config_item')
     e.call('MainWnd', (), sc, tmo=100); flush(e)
+    e.var('s_page', 0); e.call('MainWnd', (), [('idle', 100)] + S('main_menu3'), tmo=60); flush(e)
 
 def sweep():
     e = new(); e.cfg('PAN_F1', 13500000); e.cfg('PAN_SPAN', 1000); e.cfg('LOGLOG', 0)
@@ -85,6 +86,7 @@ def sweep():
     e.call('PANVSWR2_Proc', (), sc, tmo=100); flush(e)
     e.u.mem_write(0x2004F800, struct.pack('<II', 14000, 9))
     e.call('PanFreqWindow', (0x2004F800, 0x2004F804, 1), [('idle', 6)] + S('frequency_window')); flush(e)
+    e.call('PanFreqWindow', (0x2004F800, 0, 0), [('idle', 6)] + S('frequency_only')); flush(e)
     e.u.mem_write(0x2004F900, b'00000012\0' + b'\0' * 30); e.u.mem_write(0x2004FA00, b'Enter the file name\0')
     e.call('KeyboardWindow', (0x2004F900, 8, 0x2004FA00), [('idle', 6)] + S('keyboard')); flush(e)
 
@@ -141,6 +143,12 @@ TESTS = {
     't64': {'NoDate=0': 'snapshots'},
     't11': {'Spectrum': 'find_spectrum', 'One band': 'find_result'},
     't7': {'cursor 2500': 'dsp'},
+    't70': {'sweep_compare': 'sweep_compare'},
+    't71': {'sdr_rx': 'sdr_rx'}, 't71 FM': {'FM': 'sdr_fm'},
+    **{'t72 ' + n: {'p2_' + n: 'p2_' + n} for n in ('report dipole feed unun log loss z0 vf cut match filter amp coil core xtal level freq harm gen').split()},
+    **{'t75 ' + n: {'p3_' + n.split()[0]: 'p3_' + n.split()[0]} for n in ('agen,sstvtx m2,cw,rttytx,train,rtty,psk,aprs,dtmf,scope,ncdxf,noise,pattern,ab,info,trap,ferrite,att,self').split(',')},
+    't75 calc': {'p3_calc': 'p3_calc', 'p3_calc0': 'p3_calc_antenna', 'p3_calc4': 'p3_calc_filter', 'p3_calc7': 'p3_calc_loop'},
+    't72 entry': {'entry': 'number_entry'},
     't5': {'30 wpm': 'morse'},
     't6': {'after 14 drops': 'tetris'},
 }
@@ -150,14 +158,14 @@ def from_test(t):
             if n in TESTS[t]: save(TESTS[t][n], d)
         s.shots = []
     Emu.sheet = keep
-    sys.argv = [t]
+    sys.argv = t.split()                       # test and its argument
     if t == 't6':                              # draws its own (portrait) sheet
         import builtins
         src = open(os.path.join(T, 't6.py')).read().split('# portrait sheet')[0]
         g = {'__name__': 't6'}; exec(src, g)
         save('tetris', dict(g['e'].shots)['after 14 drops'], True)
     else:
-        runpy.run_path(os.path.join(T, t + '.py'), run_name='manual')
+        runpy.run_path(os.path.join(T, sys.argv[0] + '.py'), run_name='shots')
 
 GROUPS = {f.__name__: f for f in (settings, sweep, daylight, single, multi, s21, tdr, misc)}
 if __name__ == '__main__':
